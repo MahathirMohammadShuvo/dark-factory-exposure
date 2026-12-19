@@ -139,7 +139,7 @@ def _trust(fleet: Fleet, day: int) -> dict:
             count[0] += (running is not None and
                          running.key >= order(upgrade["ecosystem"], upgrade["version"]))
         for team, (done, planned) in tally.items():
-            found[team] = TRUSTED * (done + 2) // (planned + 2)
+            found[team] = max(1, TRUSTED * (done + 2) // (planned + 2))
     return found
 
 
@@ -211,28 +211,59 @@ class Planner:
     # ---- what things are worth ---------------------------------------------------------
 
     def _weights(self) -> dict:
-        """deployment_id -> {package: {advisory_id: weight over the next LOOK_DAYS days}}."""
-        horizon = self.day + LOOK_DAYS - 1
-        accepted = self.fleet.acceptances.accepted_until
+        """deployment_id -> {package: {advisory_id: weight over the next LOOK_DAYS days}}.
+
+        This reads every open exposure of the fleet, so it does no more for each than it must:
+        a full fleet has tens of thousands of them and the plan's time runs from before this.
+        """
+        day, urgency, trust = self.day, self.urgency, self.trust
+        horizon = day + LOOK_DAYS - 1
+        later = OVERDUE_FACTOR - 1
+        # Stage 4: what is accepted on the plan's day weighs nothing until that runs out.
+        accepted: dict = {}
+        for deployment_id, advisory_id, until in self.fleet.acceptances.accepted_on(day):
+            accepted.setdefault(deployment_id, {})[advisory_id] = until
         found = {}
         for deployment_id, deployment in self.fleet.deployments.items():
             packages: dict = {}
-            criticality = deployment.criticality * self.trust.get(deployment.team_id, TRUSTED)
-            for advisory_id, (_, fix_by) in deployment.exposures.items():
-                # Stage 4: one accepted on the plan's day weighs nothing until that runs out,
-                # and rule 4 does not count it.
-                until = accepted(deployment_id, advisory_id, self.day)
-                first = self.day if until is None else until + 1
-                days = self.day + LOOK_DAYS - first
-                if days <= 0:
-                    continue
-                late = min(days, max(0, horizon - fix_by))
-                package = self.fleet.advisories[advisory_id].package
-                packages.setdefault(package, {})[advisory_id] = (
-                    criticality * self.urgency[advisory_id]
-                    * (days + (OVERDUE_FACTOR - 1) * late))
+            criticality = deployment.criticality * trust.get(deployment.team_id, TRUSTED)
+            for package, group in deployment.exposures_by_package.items():
+                here = {}
+                for advisory_id, (_, fix_by) in group.items():
+                    value = criticality * urgency[advisory_id]
+                    if fix_by >= horizon:
+                        here[advisory_id] = value * LOOK_DAYS
+                    else:
+                        late = horizon - fix_by
+                        here[advisory_id] = value * (
+                            LOOK_DAYS + later * (late if late < LOOK_DAYS else LOOK_DAYS))
+                packages[package] = here
+            if deployment_id in accepted:
+                self._leave_out(deployment, packages, accepted[deployment_id])
             found[deployment_id] = packages
         return found
+
+    def _leave_out(self, deployment, packages: dict, accepted: dict) -> None:
+        """Weigh a deployment's accepted exposures by the days left once that runs out; one
+        accepted for as long as the plan looks ahead is not counted at all (rule 4 does not
+        ask for it)."""
+        criticality = (deployment.criticality
+                       * self.trust.get(deployment.team_id, TRUSTED))
+        horizon = self.day + LOOK_DAYS - 1
+        for advisory_id, until in accepted.items():
+            exposure = deployment.exposures.get(advisory_id)
+            if exposure is None:
+                continue
+            package = self.fleet.advisories[advisory_id].package
+            days = horizon - until
+            if days <= 0:
+                del packages[package][advisory_id]
+                if not packages[package]:
+                    del packages[package]
+                continue
+            late = min(days, max(0, horizon - exposure.fix_by))
+            packages[package][advisory_id] = (
+                criticality * self.urgency[advisory_id] * (days + (OVERDUE_FACTOR - 1) * late))
 
     def _margin(self) -> int:
         """The value of the last slot that a week of plans, at last week's rate, would fill."""
