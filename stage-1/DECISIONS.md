@@ -1,0 +1,77 @@
+# Stage 1 — decisions
+
+Each decision quotes the requirement text it rests on. The lead records it; every seat follows it.
+
+## D1 Stack and module boundary
+**Decision.** Python 3.12, standard library only (`http.server.ThreadingHTTPServer`, HTTP/1.1
+keep-alive), in-memory state, one process. Package `stage-1/exposure/`.
+**Why.** "Language, framework and storage are unrestricted"; "Outbound network … none at run
+time" — no runtime dependencies to fetch; 300 deployments / 600 advisories fit in memory.
+**Boundary (so two builders work in parallel without touching the same files):**
+- `exposure/core.py` (Builder A; exact content fixed in the S1-W1/W2 assignments):
+  `ApiError(status, code, message)` and `Caller(role, team_id)` with `Caller.scope`.
+- `exposure/routes.py` (Builder B) exports `ROUTES: list[Route]`. Each `Route` has `method`,
+  `pattern` (e.g. `/deployments/{deployment_id}/scans`), `roles` (subset of
+  `{"feed","scanner","ops","team"}`), `idempotent` (bool), `check_path(fleet, caller, params)`
+  (raises 404), `parse(body, query)` (validates, raises 422, returns args; `args["day"]` present
+  when the request carries a day) and `handle(fleet, caller, params, args) -> (status, json)`
+  (state checks and mutation).
+- `exposure/domain.py` (Builder B) exports `Fleet` with `Fleet.from_reset(body)` (raises 422),
+  `fleet.caller_for_token(token) -> Caller | None` and `fleet.max_day`.
+- `exposure/server.py`, `journal.py` (Builder A) run the §4 order: route match → token (401) →
+  role (403) → `check_path` (404) → `parse` + Idempotency-Key header (422) → repeated key
+  (replay / 409 `idempotency_key_reuse`) → `stale_time` (409, `args["day"] < fleet.max_day`)
+  → `handle`. On `200`/`201` with a day, `fleet.max_day = max(fleet.max_day, day)`.
+- The domain is deterministic (no clock, no randomness, iteration in sorted order) so the journal
+  can rebuild state by replaying requests.
+
+## D2 Durability = write-ahead journal
+**Decision.** Every reset, import and every idempotent request whose response is recorded is
+appended to a journal file under `$DATA_DIR` (default `/data`) and `fsync`ed **before** the
+response is sent. Start-up replays the journal; a torn last line is dropped (it was never
+answered).
+**Why.** "every response the service has sent stays true after it", "including one that gives
+the process no chance to shut down"; "A repeat is recognised after a restart".
+
+## D3 `POST /tokens` body
+**Decision.** The body is `token`, `day` and exactly one of `role` (value `"feed"` or
+`"scanner"`) or `team_id`. Anything else (both, neither, `role: "ops"`, other fields) is 422.
+The answer names the caller the same way: `{"token": {"team_id": "t1", "day": 12}}` or
+`{"token": {"role": "feed", "day": 0}}`.
+**Why.** "The body names exactly one of `role`, `feed` or `scanner`, and `team_id`; anything
+else is `422 validation_failed`" — read as: exactly one of `role` (`feed` or `scanner`) and
+`team_id`. "The answer does not repeat the token."
+**Also.** "A token that any caller holds or has held" includes the tokens of the reset and
+every token given since, for every caller.
+
+## D4 Which responses are recorded for retries
+**Decision.** For an idempotent route, once the caller is authenticated and the
+`Idempotency-Key` header is valid, the response is recorded under `(caller.scope, key)` with the
+method, path and canonical body (JSON parsed, keys sorted; raw bytes when unparseable) —
+whether it was a success or a refusal at the path, body, stale or state step. A later request
+with the same scope and key: same path and body → the recorded status and body; different
+path or body → `409 idempotency_key_reuse`.
+**Why.** "Repeating a request with the same key and the same body returns the first response
+again, status and body … That includes a first response that was a refusal." Recording refusals
+from earlier steps keeps the §4 order true too: if the path or body still fails, that is the
+same response; if it now passes, the repeat is recognised next.
+
+## D5 Export document
+**Decision.** `GET /_test/export` returns `{"format": "exposure-journal", "version": 1,
+"entries": [...], "digest": "<sha256 of the canonical entries>"}`. Import checks format,
+version and digest and replays the entries into a fresh state; any mismatch is 422 and changes
+nothing.
+**Why.** "The format of the document is the service's own. An import of a document the service
+did not produce is `422 validation_failed` and changes nothing."
+
+## D6 Changes and plans use the values in force on the day
+**Decision.** A deployment change applies from its `day`. Because `day` never goes below the
+highest accepted day, the latest values are the ones in force for any later request (plans,
+summary, records). Open exposures keep their `fix_by`.
+**Why.** "From the change's `day` on, the deployment has the new values … A change does not
+move the fix-by day of an exposure already open."
+
+## D7 Unknown routes
+**Decision.** A path no route matches, or a method a path does not support, is
+`404 not_found` with the error envelope.
+**Why.** The spec defines no other code; "An unknown id in a path is `404 not_found`".
