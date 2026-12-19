@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import threading
+import zlib
 
 FORMAT = "exposure-journal"
 VERSION = 2                    # stages 1 and 2 wrote version 1: the same lines, no floor
@@ -46,10 +47,37 @@ def _add(seal, lines: list[str]) -> None:
         seal.update(b"\n")
 
 
+_HEAD = '{"format":"%s","version":%d,"entries":[' % (FORMAT, VERSION)
+_TAIL = '],"digest":"%s"}'
+
+
 def export_document(quoted: list[str], digest: str) -> str:
     """The text of `GET /_test/export`, from the lines already encoded as JSON strings."""
-    return '{"format":"%s","version":%d,"entries":[%s],"digest":"%s"}' % (
-        FORMAT, VERSION, ",".join(quoted), digest)
+    return _HEAD + ",".join(quoted) + _TAIL % digest
+
+
+class _Gzipped:
+    """The export document compressed as its entries arrive, so that an export has nothing
+    left to compress: at full volume that alone took most of a request's 1 s."""
+
+    def __init__(self, quoted: list[str]):
+        self._stream = zlib.compressobj(1, zlib.DEFLATED, 31)       # 31: the gzip format
+        self._parts = [self._stream.compress((_HEAD + ",".join(quoted)).encode("ascii"))]
+        self._empty = not quoted
+
+    def add(self, quoted: str) -> None:
+        text = quoted if self._empty else "," + quoted
+        self._empty = False
+        part = self._stream.compress(text.encode("ascii"))
+        if part:
+            self._parts.append(part)
+
+    def document(self, digest: str) -> bytes:
+        """The whole document as it stands, gzipped. The stream itself stays open."""
+        rest = self._stream.copy()
+        end = rest.compress((_TAIL % digest).encode("ascii")) + rest.flush()
+        self._parts = [b"".join(self._parts)]
+        return self._parts[0] + end
 
 
 def read_document(document: dict) -> tuple[list[str], int]:
@@ -107,10 +135,15 @@ class Journal:
         self._quoted = [json.dumps(line) for line in lines]
         self._seal = _new_seal(VERSION)
         _add(self._seal, lines)
+        self._gzipped = _Gzipped(self._quoted)
 
     def snapshot(self) -> tuple[list[str], str]:
         """What `export_document` needs, as of now. Cheap: nothing is encoded here."""
         return list(self._quoted), self._seal.copy().hexdigest()
+
+    def gzipped(self) -> bytes:
+        """The export document as of now, gzipped. Call it as `snapshot`: between writes."""
+        return self._gzipped.document(self._seal.copy().hexdigest())
 
     @property
     def position(self) -> int:
@@ -121,7 +154,9 @@ class Journal:
         """Write one entry. It is durable only after `sync(position)`."""
         self._write(self._fd, (line + "\n").encode("ascii"))
         self._lines.append(line)
-        self._quoted.append(json.dumps(line))
+        quoted = json.dumps(line)
+        self._quoted.append(quoted)
+        self._gzipped.add(quoted)
         _add(self._seal, [line])
         with self._cond:
             self._written += 1

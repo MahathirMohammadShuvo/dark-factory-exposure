@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import base64
 import gc
-import gzip
 import json
 import math
 import sys
@@ -32,7 +31,6 @@ from .journal import VERSION, Journal, decode, encode, export_document, read_doc
 SUCCESS = (200, 201)
 KEY_LIMIT = 200                      # spec §12
 BODY_LIMIT = 512 * 1024 * 1024       # an import document is the largest body
-COMPRESS_FROM = 1024 * 1024          # in practice only an export is this large
 _INVALID = object()                  # a body that is not JSON
 
 
@@ -155,7 +153,7 @@ class App:
     # ---- dispatch --------------------------------------------------------------------
 
     def dispatch(self, method: str, target: str, authorization: str | None,
-                 key: str | None, raw: bytes) -> Reply:
+                 key: str | None, raw: bytes, gzip_ok: bool = False) -> Reply:
         """Answer one request. Send the reply only after `journal.sync(reply.position)`."""
         path, _, query = target.partition("?")
         segments = [unquote(part) for part in path.split("/")]
@@ -170,7 +168,7 @@ class App:
             if method == "POST" and path == "/_test/import":
                 return self._import(raw)
             if method == "GET" and path == "/_test/export":
-                return self._export()
+                return self._export(gzip_ok)
             route, params = self._match(method, segments)
             token = _bearer(authorization)
             query = parse_qs(query, keep_blank_values=True)
@@ -282,9 +280,13 @@ class App:
             self._state = state
             return Reply(204, position=self.journal.position)
 
-    def _export(self) -> Reply:
+    def _export(self, gzip_ok: bool) -> Reply:
         with self._lock:
-            (quoted, digest), position = self.journal.snapshot(), self.journal.position
+            position = self.journal.position
+            if gzip_ok:      # ready already: nothing to build or compress on the way out
+                return Reply(200, self.journal.gzipped(), position,
+                             headers=(("Content-Encoding", "gzip"),))
+            quoted, digest = self.journal.snapshot()
         return Reply(200, export_document(quoted, digest).encode("ascii"), position)
 
     def _import(self, raw: bytes) -> Reply:
@@ -379,7 +381,8 @@ class Handler(BaseHTTPRequestHandler):
         app: App = self.server.app
         try:
             reply = app.dispatch(self.command, self.path, self.headers.get("Authorization"),
-                                 self.headers.get("Idempotency-Key"), raw)
+                                 self.headers.get("Idempotency-Key"), raw,
+                                 "gzip" in (self.headers.get("Accept-Encoding") or "").lower())
             app.journal.sync(reply.position)
         except Exception:  # pylint: disable=broad-exception-caught
             traceback.print_exc()
@@ -417,11 +420,6 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, reply: Reply) -> None:
         head = [f"HTTP/1.1 {reply.status} {REASONS.get(reply.status, 'Response')}"]
         body = reply.body
-        headers = getattr(self, "headers", None)      # absent if the request line was bad
-        if len(body) >= COMPRESS_FROM and headers is not None \
-                and "gzip" in (headers.get("Accept-Encoding") or "").lower():
-            body = gzip.compress(body, compresslevel=1)
-            head.append("Content-Encoding: gzip")
         if reply.status != 204:
             head.append(f"Content-Type: {reply.content_type}")
             head.append(f"Content-Length: {len(body)}")
