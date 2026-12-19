@@ -242,3 +242,21 @@ dated `version`/`via`. Builder B's domain calls its recorder at every mutation w
 method names are agreed between the two builders in the room and posted before either merges.
 "End of day d" means after every request with `day ≤ d`; an exposure is shown when it opened on
 or before d and had not closed by the end of d.
+
+## D31 Deployment views are replaced, never edited in place (Reviewer note on S3-W6)
+`domain.py` replaces a deployment's `packages` and `via` dicts on every change and never
+mutates them in place; `history.py` finds what changed by comparing the previous dicts with the
+new ones. Any later change to `domain.py` must keep this invariant (and keep its tests).
+**Why.** "with the `version` and `via` they had then" — the past must be exact, and the
+recorder's change detection depends on it.
+
+## D32 The rule-4 set search may be bounded only by time, never on small cases (S3-W4)
+The planner's search for a set of one deployment's upgrades that rule 3 allows and that closes
+an exposure must be exhaustive whenever it can finish in the request's time budget; a work cap
+exists only so that a plan always answers within 1 s, and it must not trigger on any deployment
+whose closing sets involve a handful of packages (as in every example and check). The cap and
+its trigger size are documented in `planner.py` and covered by a test that shows an exhaustive
+search on the largest graph below the trigger.
+**Why.** Rule 4 is a correctness rule ("only when no set … would close an open exposure"), and
+§2's 1 s limit is one too; when they collide, answering late breaks the whole quarter, while
+the cap can only matter on graphs far denser than any the spec describes.
