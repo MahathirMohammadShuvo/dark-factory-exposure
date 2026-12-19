@@ -339,3 +339,37 @@ def test_S3_R1_a_bad_scan_row_is_refused_each_time_it_is_sent(row):
     for _ in range(2):  # a refused entry is not remembered as readable
         assert service.refused(SCANNER, "POST", "/deployments/d1/scans", {
             "day": 0, "packages": [row]}) == (422, "validation_failed")
+
+
+def test_S3_R6_packages_and_via_are_replaced_and_never_edited_in_place():
+    """D31: the history keeps the dicts it was given, so whatever is done to a deployment
+    later must leave them as they were."""
+    service = one_deployment()
+    for package, texts in (("libz", ("1.0.0", "1.1.0")), ("liba", ("1.0.0",))):
+        for text in texts:
+            release(service, package, text)
+    release(service, "api", "1.0.0", needs("libz"))
+    release(service, "api", "2.0.0", needs("liba"))
+    deployment = service.fleet.deployments["d1"]
+    held = []
+
+    def hold() -> None:
+        held.append((deployment.packages, deployment.via, dict(deployment.packages),
+                     {package: list(names) for package, names in deployment.via.items()}))
+
+    hold()  # before the first scan
+    for running in (dict(libz="1.0.0", api="1.0.0"),
+                    dict(libz="1.1.0", api="1.0.0"),   # a version changes
+                    dict(libz="1.1.0", api="2.0.0", liba="1.0.0"),  # via changes
+                    dict(libz="1.1.0", api="2.0.0", liba="1.0.0"),  # nothing changes
+                    dict(liba="1.0.0"),  # packages go
+                    {}):
+        scan(service, "d1", **running)
+        hold()
+    advise(service, "A1", "liba")
+    scan(service, "d1", liba="1.0.0")
+    hold()
+    service.ok(OPS, "POST", "/deployments/d1/changes", {"day": 0, "criticality": 1})
+    for number, (packages, via, packages_then, via_then) in enumerate(held):
+        assert packages == packages_then, number
+        assert via == via_then, number
