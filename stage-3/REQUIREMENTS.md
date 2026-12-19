@@ -1,76 +1,52 @@
-# Stage 2 — requirements ledger
+# Stage 3 — requirements ledger
 
-Source: `starfield-buildathon-2026/challenges/exposure/spec/stage-2.md`. "The stage-1
-requirements continue to apply, with the changes below" — every S1-R item of
-`stage-1/REQUIREMENTS.md` still holds here (with "package" meaning a package in its
-ecosystem), and the stage-1 contract suite must keep passing except where stage 2 changes the
-rule. Decisions D1–D13 carry over; stage-2 decisions start at D14 in `DECISIONS.md`.
+Source: `starfield-buildathon-2026/challenges/exposure/spec/stage-3.md`. "The stage-1 and
+stage-2 requirements continue to apply, with the changes below" — every S1-R and S2-R item
+(see `stage-1/REQUIREMENTS.md`, `stage-2/REQUIREMENTS.md`) still holds, and the stage-2
+contract suite must keep passing except where stage 3 changes a rule. Decisions D1–D23 carry
+over; stage-3 decisions start at D24 in `DECISIONS.md`.
 
 ## Requirements
 
-### Ecosystems
-- **S2-R1** "Every package belongs to an **ecosystem**: `plain`, `wren`, `heron` or `crane`. A package is its ecosystem and its name together … each with its own releases and advisories. A deployment may run both." — W2
-- **S2-R2** "A release, an advisory and each entry of a scan's `packages` may carry `"ecosystem"`. Without it, the package is in `plain`. Any other value is `422 validation_failed`. Wherever §1-§14 speak of a package, they mean a package in its ecosystem." — W2
-- **S2-R3** "Every record that names a package carries its ecosystem beside it" (release, advisory, deployment `packages`, exposure, plan upgrade). — W2, W5
-- **S2-R4** "A deployment's `packages` are in order of ecosystem name, then package name, each compared as a string (§3)." — W2
-- **S2-R5** "`GET /exposures` takes one more optional query parameter, `ecosystem`: only the exposures of packages in that ecosystem. Any other value is `422 validation_failed`." — W2
+### Requirements on releases
+- **S3-R1** "A release may carry `"requires"`: a list of up to 10 requirements, each naming another package of the same ecosystem and a range of its versions" (`{"package", "range": {"introduced", "fixed"}}`). — W1
+- **S3-R2** "A release without `requires` requires nothing. Ranges are as in §3, in the ecosystem's order. A requirement names a package other than the release's own, at most once per release. The package it names need not have a release yet. The release record always shows `requires`, `[]` when there is none." — W1
+- **S3-R3** "A package **requires** another on a deployment when the release of the version the deployment runs lists it. The requirement **holds** when the deployment runs the required package at a version inside the requirement's range." — W1 (domain), W4 (planner)
 
-### Versions
-- **S2-R6** "Where a version is expected (a release, a range, a scan), text that is not a version of the package's ecosystem, or is longer than 64 characters, is `422`. A range's bounds are in its advisory's ecosystem." — W1, W2
-- **S2-R7** "Two versions are **the same version** when neither is older than the other, even when they are written differently. Every rule that compares versions uses this order, and every rule about a released version means the same version, not the same text." — W1, W2, W5
-- **S2-R8** "Records keep a version as the request that gave it wrote it: a release as released, ranges as published, a deployment's `packages` and an exposure's `version` as the latest scan wrote them, and an upgrade as the plan wrote it." — W2, W5
-- **S2-R9** number = "non-negative integer written in decimal with at most 9 digits and no leading zero". `plain` "As §3". — W1
-- **S2-R10** `wren` syntax and order (spec "wren": MAJOR.MINOR.PATCH, `-` pre-release, `+` build; rules 1–4; numeric pre-release identifiers must be numbers; build metadata ignored). — W1
-- **S2-R11** `heron` syntax and order (optional epoch `N!`, release of 1–5 numbers, at most one suffix `aN`/`bN`/`rcN`/`.postN`/`.devN`; order epoch, release zero-padded, suffix `.dev` < `a` < `b` < `rc` < none < `.post`, then suffix number). — W1
-- **S2-R12** `crane` syntax and order (optional epoch `N:`, upstream starting with a digit, optional `-revision`; chars `0-9A-Za-z.+~`; digit runs ≤ 9 digits, leading zeros allowed; missing revision is `0`; alternating non-digit/digit runs; `~` < end of run < letters < `.` < `+`; digit runs as numbers, empty = 0). — W1
+### Top-level packages
+- **S3-R4** "A package a deployment runs is **top-level** when no other package the deployment runs requires it. Every exposure gains `via`: the top-level packages from which the exposure's package can be reached by following requirements between packages the deployment runs, including the package itself when it is top-level. Each is named by its package name, in package order, without repeats; the list is empty when no top-level package reaches it." — W1
 
 ### Plans
-- **S2-R13** "the upgrades of one `wren`, `heron` or `crane` package to the same version take one slot together, on however many deployments. Each upgrade of a `plain` package takes a slot of its own." Rule 3: "A plan's upgrades take at most `slots` slots, with at most one upgrade per deployment and package." Rule 4: "A plan's upgrades take fewer than `slots` slots only when no further upgrade allowed by 3 would close an open exposure." — W5
+- **S3-R5** Rule 3 addition: "After a deployment's upgrades in a plan are carried out together, every requirement of an upgraded package holds, and so does every requirement on an upgraded package." — W1 (validator), W4
+- **S3-R6** Rule 4 replaced: "A plan's upgrades take fewer than `slots` slots only when no set of upgrades of one deployment, which rule 3 allows to be added to the plan together, would close an open exposure." "A deployment's upgrades on one day are carried out at the same time." (worked example: api/worker/libz) — W4
 
-### Yanks
-- **S2-R14** `POST /yanks` (feed) `{"ecosystem"?, "package", "version", "day"}` → `200 {"yank": {ecosystem, package, version (as released), day}}`. "A version that has not been released is `409 unknown_release`; a release already yanked is `409 already_yanked`. A yank takes an `Idempotency-Key` as in §12." — W2
-- **S2-R15** "From the yank on, no plan upgrades to the yanked release … A scan may still report a yanked release." — W2, W5
+### Reading the past
+- **S3-R7** "`GET /exposures` and `GET /summary` accept an `as_of` query parameter: a day, an integer from 0 to the highest accepted `day`. Anything else is `422 validation_failed`, checked after `limit` and `after`." — W2
+- **S3-R8** "With `as_of`, the response shows the fleet as it stood at the end of that day, after every request whose `day` was at most `as_of`, and nothing later": exposures open at the end of that day "with the `version` and `via` they had then"; "`exploited` is whether the advisory's `exploited_day` is at most `as_of`, and `overdue` whether `as_of` is greater than `fix_by`"; summary `day` is `as_of`, counts and risk "with weights on that day (§11)". "Every other query parameter of `GET /exposures` applies as without `as_of`." — W2
+- **S3-R9** "`GET /deployments/{deployment_id}` accepts `as_of` too … the criticality and windows it had then, what its latest scan up to that day reported, and that scan's `day` as `last_scan_day` (`null` when there was none)." — W2
 
-### Freezes
-- **S2-R16** `POST /freezes` (team own deployments, ops) `{"deployment_id", "from", "until", "day"}` → `201 {"freeze": {...}}`. "`from` is a day, at least `day`; `until` is a day, at least `from`. An unknown deployment, or another team's to a team, is `404 not_found`. A freeze takes an `Idempotency-Key`." — W2
-- **S2-R17** "A deployment is frozen on every day from `from` to `until` of each of its freezes. On a day it is frozen, a plan has no upgrade of it, whatever its windows." — W2, W5
-
-### Upgrades (state transfer from stage 1)
-- **S2-R18** "`POST /_test/import` also accepts a document exported by the stage-1 service. Every package in it is in `plain`, and the quarter continues from where the export left it. A response completed before the export is repeated exactly as it was." — W4
-
-### Dashboard
-- **S2-R19** "`GET /dashboard` serves a page for the operations team and needs no token. It is served by the service itself and loads nothing from any other host." — W3
-- **S2-R20** `data-testid`s: `dashboard-token`, `dashboard-open`, `dashboard-refresh` (keeps token and filter), `dashboard-error` ("Visible, with a message, when the token is not the ops token. No part of the fleet is shown with it. Absent or hidden otherwise"), `summary-day|open-exposures|overdue|exploited-open|risk` ("each as a plain decimal integer"), `exposures-ecosystem` (`select`, five options: "" and the four ecosystems), `exposures` (children = "the first 50 exposures of `GET /exposures` in the chosen ecosystem, in that order"), `exposure-{d}/{a}`, `-package` (`heron libz`), `-version`, `-due` (fix_by), `-state` (`exploited` / else `overdue` / else `open`). — W3
-- **S2-R21** "Before `dashboard-open` succeeds, no `summary-*` or `exposure-*` element is visible." — W3
-- **S2-R22** App rubric: "a UI that is coherent, presentation-ready, responsive and clear in the states the stage-2 spec identifies, over code another developer could maintain". — W3
+### Upgrades
+- **S3-R10** "`POST /_test/import` also accepts a document exported by the stage-2 service. Its releases require nothing, every package keeps its ecosystem, and the quarter continues … A response completed before the export is repeated exactly as it was. After such an import, `as_of` must also be at least the highest `day` the document records; earlier is `422 validation_failed`." — W3
 
 ### Starting policy
-- **S2-R23** "The policy of §14 applies, with every package in its ecosystem, every version compared in that ecosystem's order, slots counted as in "Plans", no deployment frozen on the plan's day and no yanked release. The version an upgrade moves to is the oldest that closes the exposure and leaves the plan's upgrades taking at most `slots` slots; an exposure that no such version closes is passed over … The upgrade it adds names the release as it was released." — W5 (baseline in tools), W5 (improve)
+- **S3-R11** §14 with: "an upgrade is added only when rule 3 allows it … the version it moves to is the oldest that closes the exposure and that rule 3 allows. … When a walk adds an upgrade, walk the list again. When a walk adds nothing, take the first exposure on the list that a set of upgrades of its deployment, which rule 3 allows to be added to the plan together, would close; add such a set with the fewest upgrades and walk again. Stop when there is none." — W4 (baseline in tools), W4 (improve)
 
 ## Work items
 
 | Item | Seat | Owns | Covers | Acceptance |
 |---|---|---|---|---|
-| S2-W1 Ecosystem versions | Builder A | `stage-2/exposure/versions.py`, `stage-2/tests/test_versions*.py` | R6, R7, R9–R12 | interface in the S2 handoff; unit tests for every syntax and order rule, written from the spec text; keeps the stage-1 functions working for `plain` |
-| S2-W2 Ecosystem domain, yanks, freezes | Builder B | `stage-2/exposure/domain.py`, `routes.py`, `stage-2/tests/test_domain*.py` | R1–R8, R14–R17 | every stage-1 test still green; new unit tests; planner accessors for yanked releases and frozen days posted in the room |
-| S2-W3 Dashboard | Builder A (after W1) | `stage-2/exposure/dashboard.py`, `stage-2/exposure/static/*`, the `/dashboard` route in `server.py`, `stage-2/tests/test_dashboard*.py` | R19–R22 | all test ids; states (before open, loading, error, empty, data); responsive; no external hosts; browser-tested |
-| S2-W4 Stage-1 import | Builder A | `stage-2/exposure/journal.py`, `server.py` | R18 | a stage-1 service's export (from `stage-1/` at b891f40) imports; quarter continues; repeated keys return the stage-1 responses byte-identical |
-| S2-W5 Planner and baseline | Optimizer | `stage-2/exposure/planner.py`, `stage-2/tests/test_planner.py`, `stage-2/tools/` | R13, R15, R17, R23 | §-stage-2 starting policy as the in-process baseline; candidate beats it on `world_2` seeds with audit clean; slot rules unit-tested; plan < 1 s at full volume |
-| S2-W6 Stage-2 contract and browser suite | Reviewer | `stage-2/tests/contract/` | all | black-box checks from the stage-2 text, incl. Playwright checks of the dashboard |
+| S3-W1 Requires, via, rule-3 validator | Builder B | `stage-3/exposure/domain.py`, `routes.py`, `tests/test_domain*.py` | R1–R5 | strict `requires` parsing; `via` on every exposure, kept current on every scan; `fleet.upgrade_set_allowed(deployment, {package: Version})` implementing rule 3 incl. the new sentence; history hook calls per D30 |
+| S3-W2 History and `as_of` | Builder A | `stage-3/exposure/history.py`, `tests/test_history*.py` (+ `as_of` parsing in `routes.py` via Builder B) | R7–R9 | interface per D30; exact past views for exposures, summary and deployments; fast at full volume (≤ 0.3 s per call at 180 days) |
+| S3-W3 Stage-2 import and `as_of` floor | Builder A | `stage-3/exposure/journal.py`, `server.py`, `tests/test_server*.py`; dashboard `via` (optional) | R10 | a stage-2 export (`stage-2/` at 473af03) imports, responses byte-identical, `as_of` floor enforced and kept across restart and re-export |
+| S3-W4 Planner and baseline | Optimizer | `stage-3/exposure/planner.py`, `tests/test_planner.py`, `tools/` | R5, R6, R11 | rules 3 and 4 (set form) hold and are tested incl. the spec's api/worker/libz example; baseline = stage-3 starting policy; beats it on untuned `world_3` seeds over all PROFILES; plan < 1 s at full volume |
+| S3-W5 Stage-3 contract suite | Reviewer | `stage-3/tests/contract/` | all | black-box checks from the stage-3 text incl. a model-checked past |
 
 ## Status
 
 | Item | Status | Commit → merge | Evidence |
 |---|---|---|---|
-| S2-W1 | merged | da16962 → 411d477 | Reviewer PASS: 0 disagreements vs independent oracle (120k strings, 240k pairs) |
-| S2-W2 | merged | 649ec5a (via c569f15) → 068bc10 | Reviewer PASS: contract 522/524 (2 by design) with W5a |
-| S2-W3 | merged | bb3d66b → 6581bf7 | Reviewer PASS: 8 Chromium dashboard checks, 0 foreign requests |
-| S2-W4 | merged | 2740e24 → 64217c7 | Reviewer PASS (re-verified on proper trial): contract 523/2 with stage-1 import; kill probe 3,611 acknowledged writes, 0 lost |
-| S2-W5a | merged | c569f15 → 068bc10 | Reviewer PASS: slot rules code read, model-checked months |
-| S2-W5b | merged | 8909859/fbc3b41 → 23d63a4 | Reviewer PASS: untuned seeds default 61.9, small 37.6, largest 69.6; audit clean |
-| S2-W5c | closed, no change | | gains flattened (Optimizer) |
-| S2-W6 | merged | c31a8de → c8ddefa; f1a5c66 → a026721 | contract + browser suite, 525 checks |
-| S2-W7 | merged | d2cb828 → 7bdf359; 6dbefd8 → ab9c1fd | 15 gap requirements tested, all pass |
-| S2-W8 | merged | 755092c → see merge | Reviewer PASS: contract 523/2; kill probe 3,398 writes 0 lost; untuned seeds 204–206 slowest 63/157/94 ms, scores 54.1/60.5/64.1 |
-| S2-W9 | merged | c964cf9 | Reviewer PASS: RUN.md followed in clean build; state kept across kill/start and new container |
-| Stage | **STAGE PASS** (Reviewer) | main 5ccac00 (+ S2-W9 RUN.md) | isolated factory_check: stage 1 8/8, stage 2 12/12, claimed stage 2 (checks/20261219-192308-reviewer-s2-gate-5ccac00-s2-isolated); contract 521 + 4 skipped (2 by design, 2 restart passed separately); dashboard by hand at 1366/375 px; spec walk R1–R23 |
+| S3-W1 | assigned | | |
+| S3-W2 | assigned | | |
+| S3-W3 | assigned | | |
+| S3-W4 | assigned | | |
+| S3-W5 | assigned | | |

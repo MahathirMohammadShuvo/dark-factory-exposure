@@ -192,3 +192,53 @@ no chance to shut down" — a killed process's written data survives in the kern
 container kill or restart loses nothing. Measured fsync stalls of 150–280 ms risked the 1 s
 per-request limit, and one late answer breaks a whole quarter. Only a whole-machine power loss
 during a stall could drop a line, which the spec's restart model does not include.
+
+---
+
+# Stage 3 — decisions (D1–D23 above carry over)
+
+## D24 `requires` is strict
+`requires` is a list of 0–10 objects with exactly `package` and `range`; `range` has exactly
+`introduced` and `fixed`, each a version of the release's ecosystem or null, `introduced`
+older than `fixed` when both are versions (D17). A requirement naming the release's own
+package, or naming a package twice, is 422; `"requires": null` is 422 (D21). The release record
+shows the requirements as given (texts kept, D16) and `[]` when absent.
+
+## D25 Which release a deployment runs
+A deployment runs the release that is the same version as its scanned text (D15); that
+release's `requires` decide what the package requires on the deployment.
+
+## D26 Top-level and `via`
+"requires" means the running release lists the package, whether or not the requirement
+holds; a listed package the deployment does not run is ignored for top-level. `via` names
+package names (the same ecosystem as the exposure's package), sorted as strings, no repeats.
+A package in a requirement cycle that no top-level package reaches has `via: []`. `via` is
+recomputed whenever the deployment's running set changes; a change of `via` or `version` alone
+does not close the exposure (D9).
+
+## D27 Rule 3 with requirements
+For one deployment, take the running versions after all of that day's planned upgrades of the
+deployment. For every upgraded package, every requirement of its new release must hold, and
+every requirement naming it — from every package the deployment runs, at its post-upgrade
+version — must hold. A requirement on a package the deployment does not run does not hold
+("holds when the deployment runs the required package at a version inside the requirement's
+range"). Requirements among packages none of which is upgraded are not checked.
+
+## D28 `as_of` parsing
+`as_of` is digits only (no sign, no spaces), given once, with value ≤ the highest accepted day
+and ≥ the history floor (D29); anything else is 422, checked after `limit` and `after`.
+The same `as_of` rules apply to `GET /deployments/{id}` (team: own deployments only).
+
+## D29 History floor after an import
+Importing a stage-1 or stage-2 document sets the floor to the highest day that document
+records; `as_of` below the floor is 422. The floor is part of the state: it survives restart
+and is carried by this service's own export.
+
+## D30 History interface (S3-W2 ↔ S3-W1)
+`exposure/history.py` (Builder A) keeps, per deployment, the dated values of criticality,
+windows, scanned packages and `last_scan_day`, and per exposure its open day, close day and
+dated `version`/`via`. Builder B's domain calls its recorder at every mutation with the request's
+`day`; Builder A's query functions answer `exposures_at`, `summary_at` and `deployment_at`. Exact
+method names are agreed between the two builders in the room and posted before either merges.
+"End of day d" means after every request with `day ≤ d`; an exposure is shown when it opened on
+or before d and had not closed by the end of d.
