@@ -435,6 +435,14 @@ def test_random_month_bitemporal(http, seed):
             t.accept(e["deployment_id"], e["advisory_id"], day + rng.randint(0, 6), day)
         assert t.exposures() == m.view(), f"day {day}"
         assert t.summary() == m.summary(), f"day {day}"
+        # read some past days mid-month too, so any cache of the past is warm before the
+        # next late scan or amendment rewrites it
+        for _ in range(2):
+            d0 = rng.randint(0, m.highest)
+            k0 = rng.choice([None, m.highest, min(m.highest, d0 + rng.randint(0, 5))])
+            params = {"as_of": d0, **({"known": k0} if k0 is not None else {})}
+            assert t.exposures(**params) == m.view(d0, k0), ("mid", day, d0, k0)
+            assert t.summary(**params) == m.summary(d0, k0), ("mid", day, d0, k0)
     top = m.highest
     for d in range(0, top + 1):
         for k in sorted({d, min(top, d + 2), min(top, d + 7), top}):
