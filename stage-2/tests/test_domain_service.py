@@ -104,7 +104,7 @@ def test_S1_R30_a_scan_plan_and_rescan_close_the_exposure(running):
     assert running.send("GET", "/deployments/d1", "token-t2")[0] == 404
     status, answer = running.post("/plans", OPS, {"day": 0, "slots": 5})
     assert (status, answer["plan"]["upgrades"]) == (201, [
-        {"deployment_id": "d1", "package": "libz", "version": "1.2.0"}])
+        {"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "1.2.0"}])
     assert running.send("GET", "/summary", OPS)[1]["risk"] == 3 * 75
     scan = {"day": 1, "packages": [{"package": "libz", "version": "1.2.0"}]}
     assert running.post("/deployments/d1/scans", SCANNER, scan)[0] == 200
