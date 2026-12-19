@@ -54,3 +54,12 @@ def test_S1_R37_first_outside_is_the_oldest_newer_release_outside_every_range():
     assert first_outside(releases, (1, 0, 0), (((1, 0, 0), None),)) is None
     assert first_outside(releases, (1, 0, 0), ((None, (2, 0, 0)),)) is None
     assert first_outside(releases, (1, 0, 0), (((1, 0, 5), None),)) == (1, 0, 1)
+
+
+def test_S1_R11_refused_values_are_the_same_on_a_second_reading():
+    for value in ({"major": 1}, ["1.0.0"], "1.0.0" * 1000, "01.0.0"):
+        assert parse_version(value) is None
+        assert parse_version(value) is None
+    for value in (["libz"], "a" * 5000, "-a"):
+        assert not is_package_name(value)
+        assert not is_package_name(value)

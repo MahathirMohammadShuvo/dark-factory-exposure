@@ -7,6 +7,7 @@ import pytest
 from exposure.core import ApiError, Caller
 from exposure.domain import Fleet, weight
 from exposure.routes import ROUTES
+from exposure.versions import in_ranges
 from test_domain_support import FEED, OPS, SCANNER, Service, reset_body
 
 
@@ -542,6 +543,13 @@ def test_S1_R32_the_summary_equals_the_sum_over_the_open_exposures():
             service.release(f"2.0.{step}", package="libc", day=day)
         rows, has_more = fleet.exposures_page(None, None, None, 500)
         assert not has_more
+        # Rule 2, worked out from scratch: what is open is what is covered.
+        assert [(row["deployment_id"], row["advisory_id"]) for row in rows] == sorted(
+            (deployment_id, advisory.advisory_id)
+            for deployment_id, deployment in fleet.deployments.items()
+            for advisory in fleet.advisories.values()
+            if advisory.package in deployment.packages
+            and in_ranges(deployment.packages[advisory.package], advisory.ranges)), step
         assert service.summary() == {
             "day": fleet.max_day,
             "open_exposures": len(rows),
@@ -583,3 +591,11 @@ def test_S1_R27_the_grouping_by_package_follows_the_open_exposures():
     assert groups() == {"liba": ["B1"]}
     service.scan("d1")
     assert groups() == {}
+
+
+def test_S1_R2_an_advisory_published_after_a_version_was_scanned_counts_for_the_next_scan():
+    service = with_libz(Service())
+    service.advise("A2")
+    service.scan("d2", libz="1.0.0")
+    assert [(e["deployment_id"], e["advisory_id"]) for e in service.exposures()] == [
+        ("d1", "A1"), ("d1", "A2"), ("d2", "A1"), ("d2", "A2")]
