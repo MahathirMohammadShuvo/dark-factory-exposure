@@ -105,9 +105,10 @@ def test_order_stale_before_state(svc):
     ok(svc.feed.post("/releases", {**REL, "day": 5}), 201)
     # already released AND stale -> stale wins
     err(svc.feed.post("/releases", {**REL, "day": 4}), 409, "stale_time")
-    # unknown release in scan AND stale -> stale
+    # unknown release in scan AND stale -> stale (stage 4: a scan may be up to 14 days late)
+    ok(svc.feed.post("/releases", {"package": "other", "version": "1.0.0", "day": 20}), 201)
     err(svc.scanner.post("/deployments/d1/scans",
-                         {"day": 4, "packages": [{"package": "nope", "version": "1.0.0"}]}),
+                         {"day": 5, "packages": [{"package": "nope", "version": "1.0.0"}]}),
         409, "stale_time")
 
 
