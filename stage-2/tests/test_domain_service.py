@@ -145,3 +145,34 @@ def test_S1_R6_concurrent_requests_keep_the_rules(running):
             "/plans", OPS, {"day": 0, "slots": 1})[0], range(50)))
     assert sorted(releases) == [201] + [409] * 49
     assert sorted(plans) == [201] + [409] * 49
+
+
+def test_S2_R14_yanks_freezes_and_ecosystems_survive_a_kill_and_an_export_import(running):
+    named = {"ecosystem": "heron", "package": "libz"}
+    for version in ("2.0", "2.1"):
+        assert running.post("/releases", FEED, {**named, "version": version, "day": 0})[0] == 201
+    scan = {"day": 0, "packages": [{**named, "version": "2.0.0"}]}
+    assert running.post("/deployments/d1/scans", SCANNER, scan)[0] == 200
+    yank = {**named, "version": "2.1.0", "day": 1}
+    first_yank = running.post("/yanks", FEED, yank, key="the-yank")
+    assert first_yank == (200, {"yank": {**named, "version": "2.1", "day": 1}})
+    freeze = {"deployment_id": "d1", "from": 3, "until": 4, "day": 1}
+    assert running.post("/freezes", "token-t1", freeze)[0] == 201
+
+    def seen():
+        return [running.send("GET", path, OPS) for path in
+                ("/deployments/d1", "/exposures?ecosystem=heron", "/summary")]
+
+    before = seen()
+    assert before[0][1]["deployment"]["packages"] == [{**named, "version": "2.0.0"}]
+    for restart in ("kill", "import"):
+        if restart == "kill":
+            running.kill()
+            running.start()
+        else:
+            document = running.send("GET", "/_test/export")[1]
+            assert running.send("POST", "/_test/reset", body=reset_body())[0] == 204
+            assert running.send("POST", "/_test/import", body=document)[0] == 204
+        assert seen() == before, restart
+        assert running.post("/yanks", FEED, yank, key="the-yank") == first_yank, restart
+        assert running.post("/yanks", FEED, yank)[1]["error"]["code"] == "already_yanked"
