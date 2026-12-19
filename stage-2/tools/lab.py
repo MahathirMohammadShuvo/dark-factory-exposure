@@ -4,7 +4,7 @@ can be compared over many seeds. It does not audit a service: `measure.py` does 
 
     python lab.py --planner current --seeds 1-5 --profiles default,scarce --jobs 2
 
-A planner is `baseline` (spec §14), `current` (the service's `exposure.planner`) or the name of
+A planner is `baseline` (stage-2 "A starting policy"), `current` (the service's `exposure.planner`) or the name of
 a module in `tools/policies/`, with optional `@name=value,...` parameters; each provides
 `plan(fleet, day, slots)`. `--service` names the
 folder that holds the `exposure` package (default: the stage folder this file sits in).
@@ -13,6 +13,7 @@ import argparse
 import importlib
 import os
 import pathlib
+import re
 import statistics
 import sys
 import time
@@ -20,7 +21,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 import kit
 
-sim = kit.world(1)
+sim = kit.world()
 SERVICE = pathlib.Path(os.environ.get("EXPOSURE_SERVICE",
                                       pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(SERVICE))
@@ -36,46 +37,37 @@ def planner(name: str):
 
 
 class Stub:
-    """Applies the simulator's requests straight to a `Fleet`."""
+    """Hands the simulator's requests to the service's own route table, without HTTP; the
+    planner behind `POST /plans` is the one under test."""
 
     def __init__(self, choose):
+        self.fleet = None
+        self.slowest = 0.0
         self.domain = importlib.import_module("exposure.domain")
-        self.versions = importlib.import_module("exposure.versions")
-        self.core = importlib.import_module("exposure.core")
-        self.choose, self.fleet, self.slowest = choose, None, 0.0
+        self.routes = importlib.import_module("exposure.routes")
+
+        def timed(fleet, day, slots):
+            started = time.perf_counter()
+            upgrades = choose(fleet, day, slots)
+            self.slowest = max(self.slowest, time.perf_counter() - started)
+            return upgrades
+
+        self.routes.planner = type("Chosen", (), {"plan": staticmethod(timed)})
+        self.patterns = [(route, re.compile(re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", route.pattern)))
+                         for route in self.routes.ROUTES if route.method == "POST"]
 
     def reset(self, body):
         self.fleet = self.domain.Fleet.from_reset(body)
 
-    def post(self, path, _token, body, _key):
-        fleet, parse, day = self.fleet, self.versions.parse_version, body["day"]
-        parts, answer, status = path.strip("/").split("/"), {}, 200
-        if path == "/releases":
-            fleet.release(body["package"], parse(body["version"]))
-            status = 201
-        elif path == "/advisories":
-            ranges = tuple(tuple(None if r[k] is None else parse(r[k])
-                                 for k in ("introduced", "fixed")) for r in body["ranges"])
-            fleet.publish(body["advisory_id"], body["package"], ranges, body["severity"],
-                          body["likelihood"], day)
-            status = 201
-        elif parts[0] == "advisories":
-            fleet.flag_exploited(parts[1], day)
-        elif parts[0] == "deployments" and parts[2] == "scans":
-            fleet.scan(parts[1], {p["package"]: parse(p["version"]) for p in body["packages"]},
-                       day)
-        elif parts[0] == "deployments":
-            fleet.change(parts[1], body.get("criticality"), body.get("windows"))
-        elif path == "/plans":
-            started = time.perf_counter()
-            upgrades = self.choose(fleet, day, body["slots"])
-            self.slowest = max(self.slowest, time.perf_counter() - started)
-            fleet.plans[day] = upgrades
-            answer, status = {"plan": {**body, "upgrades": upgrades}}, 201
-        elif path == "/tokens":
-            fleet.give_token(self.core.Caller(body.get("role", "team"), body.get("team_id")),
-                             body["token"])
-        fleet.max_day = max(fleet.max_day, day)
+    def post(self, path, token, body, _key):
+        route, found = next((route, match) for route, pattern in self.patterns
+                            if (match := pattern.fullmatch(path)))
+        params = found.groupdict()
+        caller = self.fleet.caller_for_token(token)
+        route.check_path(self.fleet, caller, params)
+        args = route.parse(body, {})
+        status, answer = route.handle(self.fleet, caller, params, args)
+        self.fleet.max_day = max(self.fleet.max_day, args.get("day", 0))
         return status, answer
 
 
