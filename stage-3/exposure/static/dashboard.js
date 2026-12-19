@@ -63,6 +63,7 @@
       cell(null, "Deployment", exposure.deployment_id),
       cell(null, "Advisory", exposure.advisory_id),
       cell(name + "-package", "Package", `${exposure.ecosystem} ${exposure.package}`),
+      cell(null, "Brought in by", (exposure.via || []).join(", ") || "–"),
       cell(name + "-version", "Version", exposure.version),
       cell(name + "-due", "Fix by day", String(exposure.fix_by)),
       cell(name + "-state", "State", state, "badge " + state));
