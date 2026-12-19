@@ -109,3 +109,16 @@ changes nothing."
 **Decision.** Where an integer is expected, `true`/`false`, fractions and `3.0` are a wrong type
 (422).
 **Why.** "a wrong type or a value out of range is `422 validation_failed`"; "Days are integers".
+
+## D12 Query parameters are strict (Builder B reading 1)
+**Decision.** On `GET /exposures`, a query parameter other than `deployment_id`, `limit` and
+`after`, or one given twice, is 422.
+**Why.** "A request body, or an object inside it, with a field that is not named for it is
+`422 validation_failed`" — the query is a GET request's input; a repeated parameter has no
+single value "named for it".
+
+## D13 A malformed team_id in a token request is 422, an unknown one 404 (Builder B reading 2)
+**Decision.** `POST /tokens` with a `team_id` that does not match the id pattern is 422 (body
+step); a well-formed `team_id` with no such team is 404 (state step).
+**Why.** §4 order: "the body … then the state the request needs"; §3 names the id pattern;
+§5 "An unknown team is `404 not_found`".
