@@ -42,7 +42,7 @@ def test_release_twice(svc):
 
 def test_advisory_shape_and_dup(svc):
     got = adv(svc, day=3)
-    assert got == {"advisory": {"advisory_id": "A1", "package": "libz",
+    assert got == {"advisory": {"advisory_id": "A1", "ecosystem": "plain", "package": "libz",
                                 "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}],
                                 "severity": 75, "likelihood": 100,
                                 "published_day": 3, "exploited_day": None}}
@@ -115,7 +115,7 @@ def test_fix_by(svc, severity, offset):
     scan(svc, "d1", 0, libz="1.0.0")
     adv(svc, severity=severity, day=5)
     (e,) = exposures(svc.ops)
-    assert e == {"deployment_id": "d1", "advisory_id": "A1", "package": "libz",
+    assert e == {"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain", "package": "libz",
                  "version": "1.0.0", "opened_day": 5, "fix_by": 5 + offset,
                  "exploited": False, "overdue": False}
 

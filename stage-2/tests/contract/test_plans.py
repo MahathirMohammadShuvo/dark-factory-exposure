@@ -46,7 +46,7 @@ class Model:
         for (d, a), opened in sorted(self.open.items()):
             ad = self.advs[a]
             fb = opened + fix_offset(ad["severity"])
-            out.append({"deployment_id": d, "advisory_id": a, "package": ad["package"],
+            out.append({"deployment_id": d, "advisory_id": a, "ecosystem": "plain", "package": ad["package"],
                         "version": self.deps[d]["running"][ad["package"]], "opened_day": opened,
                         "fix_by": fb, "exploited": ad["exploited"] is not None,
                         "overdue": self.day > fb})
@@ -124,7 +124,7 @@ def test_plan_basic_and_once_per_day(fleet):
     err(ops.post("/plans", {"day": 0, "slots": 1}), 409, "already_planned")
     # the plan changes nothing a deployment runs
     d = ok(ops.get("/deployments/d1"))["deployment"]
-    assert d["packages"] == [{"package": "libz", "version": "1.0.0"}]
+    assert d["packages"] == [{"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]
     assert len(ok(ops.get("/exposures"))["exposures"]) == 1
 
 
@@ -304,7 +304,7 @@ def test_random_fleet_matches_model(http, seed):
                                                             for p, v in run.items()]}))
             m.deps[d]["running"] = run
             m.deps[d]["last"] = day
-            assert got["deployment"]["packages"] == [{"package": p, "version": run[p]}
+            assert got["deployment"]["packages"] == [{"ecosystem": "plain", "package": p, "version": run[p]}
                                                      for p in sorted(run)]
         m.refresh(day)
         # observe
