@@ -551,3 +551,35 @@ def test_S1_R32_the_summary_equals_the_sum_over_the_open_exposures():
                                fleet.advisories[row["advisory_id"]].severity,
                                fleet.advisories[row["advisory_id"]].exploited_day,
                                fleet.max_day, row["fix_by"]) for row in rows)}, step
+
+
+def test_S1_R3_deployments_in_window_follows_changes():
+    service = Service()
+    fleet = service.fleet
+
+    def ids(day):
+        return [deployment.deployment_id for deployment in fleet.deployments_in_window(day)]
+
+    assert (ids(0), ids(3), ids(8)) == (["d1", "d2", "d3"], ["d2", "d3"], ["d3"])
+    service.ok(OPS, "POST", "/deployments/d1/changes", {"day": 0, "windows": [3]})
+    assert (ids(0), ids(10)) == (["d2", "d3"], ["d1", "d2", "d3"])
+
+
+def test_S1_R27_the_grouping_by_package_follows_the_open_exposures():
+    service = with_libz(Service())
+    service.release("1.0.0", package="liba")
+    service.advise("A2")
+    service.advise("B1", package="liba", ranges=[(None, None)])
+    deployment = service.fleet.deployments["d1"]
+
+    def groups():
+        return {package: sorted(group) for package, group in
+                deployment.exposures_by_package.items()}
+
+    service.scan("d1", libz="1.0.0", liba="1.0.0")
+    assert groups() == {"libz": ["A1", "A2"], "liba": ["B1"]}
+    assert deployment.exposures_by_package["libz"]["A1"] == deployment.exposures["A1"]
+    service.scan("d1", liba="1.0.0")
+    assert groups() == {"liba": ["B1"]}
+    service.scan("d1")
+    assert groups() == {}

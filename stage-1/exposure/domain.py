@@ -105,17 +105,26 @@ class Deployment:
         self.last_scan_day: int | None = None
         self.exposures: dict[str, Exposure] = {}  # advisory_id -> open exposure
         self.advisory_order: list[str] = []  # the keys of `exposures`, sorted
+        # The same exposures grouped: package -> {advisory_id: Exposure}. No empty groups.
+        self.exposures_by_package: dict[str, dict[str, Exposure]] = {}
 
     def in_window(self, day: int) -> bool:
         return day % 7 in self.windows
 
-    def open(self, advisory_id: str, day: int, severity: int) -> None:
-        self.exposures[advisory_id] = Exposure(day, fix_by_day(day, severity))
-        insort(self.advisory_order, advisory_id)
+    def open(self, advisory: Advisory, day: int) -> None:
+        exposure = Exposure(day, fix_by_day(day, advisory.severity))
+        self.exposures[advisory.advisory_id] = exposure
+        self.exposures_by_package.setdefault(advisory.package, {})[
+            advisory.advisory_id] = exposure
+        insort(self.advisory_order, advisory.advisory_id)
 
-    def close(self, advisory_id: str) -> None:
-        del self.exposures[advisory_id]
-        del self.advisory_order[bisect_left(self.advisory_order, advisory_id)]
+    def close(self, advisory: Advisory) -> None:
+        del self.exposures[advisory.advisory_id]
+        group = self.exposures_by_package[advisory.package]
+        del group[advisory.advisory_id]
+        if not group:
+            del self.exposures_by_package[advisory.package]
+        del self.advisory_order[bisect_left(self.advisory_order, advisory.advisory_id)]
 
     def record(self) -> dict:
         return {
@@ -290,6 +299,13 @@ class Fleet:
             raise not_found("no such deployment")
         return found
 
+    def deployments_in_window(self, day: int) -> list[Deployment]:
+        """The deployments a plan for `day` may upgrade, in deployment_id order."""
+        weekday = day % 7
+        return [deployment for deployment in map(self.deployments.__getitem__,
+                                                 self.deployment_ids)
+                if weekday in deployment.windows]
+
     def scan(self, deployment_id: str, packages: dict[str, Version], day: int) -> Deployment:
         """Replace what a deployment runs, closing and opening its exposures (§1, §9)."""
         deployment = self.deployment(deployment_id)
@@ -333,12 +349,12 @@ class Fleet:
     # ---- exposures and risk (§9, §11) --------------------------------------------------
 
     def _open(self, deployment: Deployment, advisory: Advisory, day: int) -> None:
-        deployment.open(advisory.advisory_id, day, advisory.severity)
+        deployment.open(advisory, day)
         self._count(deployment, advisory.advisory_id, 1)
 
     def _close(self, deployment: Deployment, advisory_id: str) -> None:
         self._count(deployment, advisory_id, -1)
-        deployment.close(advisory_id)
+        deployment.close(self.advisories[advisory_id])
 
     def _count(self, deployment: Deployment, advisory_id: str, sign: int) -> None:
         """Add an open exposure to the running totals, or with -1 take it out. Whatever
