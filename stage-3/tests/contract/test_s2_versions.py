@@ -32,7 +32,7 @@ def test_good_version_released_as_written(svc, eco, text):
     assert parse(eco, text) is not None
     got = ok(svc.feed.post("/releases", {"ecosystem": eco, "package": "libz", "version": text,
                                          "day": 0}), 201)
-    assert got == {"release": {"ecosystem": eco, "package": "libz", "version": text, "day": 0}}
+    assert got == {"release": {"ecosystem": eco, "package": "libz", "version": text, "day": 0, "requires": []}}
 
 
 @pytest.mark.parametrize("eco,text", [(e, t) for e in ECOSYSTEMS for t in BAD[e]])

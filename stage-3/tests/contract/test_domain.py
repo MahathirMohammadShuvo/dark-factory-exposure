@@ -116,7 +116,7 @@ def test_fix_by(svc, severity, offset):
     adv(svc, severity=severity, day=5)
     (e,) = exposures(svc.ops)
     assert e == {"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain", "package": "libz",
-                 "version": "1.0.0", "opened_day": 5, "fix_by": 5 + offset,
+                 "version": "1.0.0", "via": ["libz"], "opened_day": 5, "fix_by": 5 + offset,
                  "exploited": False, "overdue": False}
 
 

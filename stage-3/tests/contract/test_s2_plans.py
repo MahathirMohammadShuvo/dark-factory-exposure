@@ -48,7 +48,7 @@ class Model:
             out.append({"deployment_id": d, "advisory_id": a, "ecosystem": ad["eco"],
                         "package": ad["package"],
                         "version": self.deps[d]["running"][(ad["eco"], ad["package"])],
-                        "opened_day": opened, "fix_by": fb,
+                        "via": [ad["package"]], "opened_day": opened, "fix_by": fb,
                         "exploited": ad["exploited"] is not None, "overdue": self.day > fb})
         return out
 

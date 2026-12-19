@@ -73,7 +73,7 @@ def test_stage1_export_imports_and_continues(stage1, svc):
     err(svc.t1.get("/deployments/d1"), 401, "unauthenticated")
     ok(svc.caller("t1-s1").get("/deployments/d1"))
     got = ok(svc.feed.post("/releases", {"package": "libz", "version": "2.0.0", "day": 4}), 201)
-    assert got == {"release": {"ecosystem": "plain", "package": "libz", "version": "2.0.0", "day": 4}}
+    assert got == {"release": {"ecosystem": "plain", "package": "libz", "version": "2.0.0", "day": 4, "requires": []}}
     ok(svc.feed.post("/yanks", {"package": "libz", "version": "1.10.0", "day": 4}))
     plan = ok(svc.ops.post("/plans", {"day": 4, "slots": 5}), 201)["plan"]
     assert [(u["deployment_id"], u["ecosystem"], u["version"]) for u in plan["upgrades"]] == \
