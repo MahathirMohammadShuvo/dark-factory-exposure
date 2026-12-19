@@ -13,16 +13,24 @@ is read with the day it was recorded. Everything else only ever adds moments aft
 So an exposure is kept as the days it ran, and everything else about it on a day - the version
 and `via` of the scan in force, the advisory's severity and so its fix-by day, whether it was
 exploited or accepted - is worked out when it is read.
+
+A summary of a past day adds up every exposure of that day, which is too much to do on each
+read. So the sums are kept per day and advisory, all days worked out in one pass, and only the
+days from the earliest one something has since changed are worked out again. Flags and
+acceptances are applied at each read and change nothing kept.
 """
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right, insort
+from collections import Counter, defaultdict
+from itertools import accumulate, chain
 from operator import itemgetter
 from typing import NamedTuple
 
 from .rules import EXPLOITED_FACTOR, OVERDUE_FACTOR, days_to_fix, in_ranges
 
 _AFTER_ALL = float("inf")  # later than every seq
+_READINGS_KEPT = 32  # sums for this many earlier states of knowledge are remembered
 
 
 class _Dated:
@@ -176,6 +184,12 @@ class History:
         self._advisories: dict[str, _Advisory] = {}
         self._by_package: dict[tuple, list[str]] = {}  # every advisory ever published
         self._events: list[tuple[int, int, str]] = []  # (day, seq, id) of advisory changes
+        self._late_records: list[int] = []  # the record days of late scans, sorted
+        # day -> ((advisory_id, open, overdue, criticality, overdue criticality), ...)
+        self._sums: dict[int, list] = {}  # as known now; good below `_fresh_until`
+        self._fresh_until = 0
+        self._last_day = 0  # the latest day anything was recorded for
+        self._earlier: dict[int, dict[int, list]] = {}  # as known before late record i
 
     # ---- recording -----------------------------------------------------------------------
 
@@ -185,12 +199,14 @@ class History:
 
     def changed(self, deployment, day: int) -> None:
         """The deployment's criticality or windows are these from `day` on."""
+        self._changed_from(day)
         line = self._lines[deployment.deployment_id]
         line.criticality.set(day, deployment.criticality)
         line.windows.set(day, tuple(deployment.windows))
 
     def advisory_changed(self, advisory, day: int, seq: int) -> None:
         """Published, amended or withdrawn at the moment (day, seq)."""
+        self._changed_from(day)
         advisory_id = advisory.advisory_id
         known = self._advisories.get(advisory_id)
         if known is None:
@@ -205,10 +221,20 @@ class History:
         self._advisories[advisory_id].flag = (record, since)
 
     def opened(self, deployment_id: str, advisory_id: str, day: int) -> None:
+        self._changed_from(day)
         self._lines[deployment_id].versions[-1].start(advisory_id, day)
 
     def closed(self, deployment_id: str, advisory_id: str, day: int) -> None:
+        self._changed_from(day)
         self._lines[deployment_id].versions[-1].end(advisory_id, day)
+
+    def _changed_from(self, day: int) -> None:
+        """Something on `day` changed: the sums of it and of every later day are stale.
+        Those of an earlier state of knowledge are of versions that no longer change."""
+        if day < self._fresh_until:
+            self._fresh_until = day
+        if day > self._last_day:
+            self._last_day = day
 
     def scanned(self, deployment_id: str, scan: Scan) -> None:
         """A scan that is later than everything recorded. The fleet reports what it opened
@@ -221,6 +247,9 @@ class History:
         """A scan from an earlier day: work the deployment's exposures out again from that
         day on. Returns those now open, advisory_id -> opened day."""
         line = self._lines[deployment_id]
+        if not self._late_records or self._late_records[-1] < scan.record:
+            self._late_records.append(scan.record)
+        self._changed_from(scan.day)
         moment = (scan.day, scan.seq)
         at = bisect_right(line.moments, moment)
         line.moments.insert(at, moment)
@@ -316,30 +345,126 @@ class History:
     def summary_at(self, day: int, known: int | None, accepted: set) -> dict:
         """`GET /summary` as of the end of `day` as known at the end of day `known`;
         `accepted` holds the (deployment_id, advisory_id) pairs accepted on `day`."""
-        facts: dict[str, tuple] = {}  # advisory_id -> (days to fix, weight factor, exploited)
-        opened_count = overdue = exploited = risk = 0
-        for deployment_id, line in self._lines.items():
-            criticality = line.criticality.at(day)
-            for advisory_id, opened in line.past(known).running_at(day):
-                fact = facts.get(advisory_id)
-                if fact is None:
-                    advisory = self._advisories[advisory_id]
-                    severity = advisory.severity.at(day)
-                    flagged = advisory.exploited(day, known)
-                    fact = facts[advisory_id] = (
-                        days_to_fix(severity),
-                        severity * (EXPLOITED_FACTOR if flagged else 1), flagged)
-                days, factor, flagged = fact
-                opened_count += 1
-                exploited += flagged
-                if accepted and (deployment_id, advisory_id) in accepted:
-                    continue
-                if day > opened + days:
-                    overdue += 1
-                    factor *= OVERDUE_FACTOR
-                risk += criticality * factor
-        return {"day": day, "open_exposures": opened_count, "overdue": overdue,
+        opened = overdue = exploited = risk = 0
+        factors: dict[str, int] = {}  # advisory_id -> severity with the exploited factor
+        for advisory_id, count, late, criticality, late_criticality in \
+                self._sums_of(day, known):
+            advisory = self._advisories[advisory_id]
+            flagged = advisory.exploited(day, known)
+            factor = factors[advisory_id] = \
+                advisory.severity.at(day) * (EXPLOITED_FACTOR if flagged else 1)
+            opened += count
+            overdue += late
+            if flagged:
+                exploited += count
+            risk += factor * (criticality + (OVERDUE_FACTOR - 1) * late_criticality)
+        # An accepted exposure stays open, but is not overdue and weighs nothing.
+        for deployment_id, advisory_id in accepted:
+            line = self._lines[deployment_id]
+            start = line.past(known).opened_at(advisory_id, day)
+            if start is None:
+                continue
+            weight = factors[advisory_id] * line.criticality.at(day)
+            if day > start + days_to_fix(self._advisories[advisory_id].severity.at(day)):
+                overdue -= 1
+                weight *= OVERDUE_FACTOR
+            risk -= weight
+        return {"day": day, "open_exposures": opened, "overdue": overdue,
                 "exploited_open": exploited, "risk": risk}
+
+    def _sums_of(self, day: int, known: int | None) -> list:
+        """What the exposures at the end of `day` add up to, per advisory. Every `known`
+        between the same two late record days sees the same exposures."""
+        records = self._late_records
+        if known is None or not records or known >= records[-1]:
+            if day >= self._fresh_until:
+                last = max(day, self._last_day)
+                self._sums.update(self._add_up(None, self._fresh_until, last))
+                self._fresh_until = last + 1
+            return self._sums[day]
+        index = bisect_right(records, known)
+        sums = self._earlier.get(index)
+        if sums is None:
+            if len(self._earlier) >= _READINGS_KEPT:
+                del self._earlier[next(iter(self._earlier))]
+            last = records[index] - 1
+            sums = self._earlier[index] = self._add_up(last, 0, last)
+        return sums[day]
+
+    def _add_up(self, known: int | None, first: int, last: int) -> dict[int, list]:
+        """The sums of every day from `first` to `last`, in one pass: each exposure adds
+        from the day it begins and takes away from the day it ends.
+
+        Deployments share advisories, days and criticalities, so equal exposures are counted
+        first (in C, by `Counter`) and added up once."""
+        size = last - first + 1
+        running: defaultdict = defaultdict(Counter)  # criticality -> (id, opened) still open
+        ended: defaultdict = defaultdict(Counter)  # criticality -> (closed, opened, id)
+        pieces: Counter = Counter()  # (id, opened, from, to, criticality) where it changed
+        for line in self._lines.values():
+            past = line.past(known)
+            closed = past.closed[bisect_right(past.closed, first, key=itemgetter(0)):]
+            days, values = line.criticality.days, line.criticality.values
+            if len(values) == 1:
+                running[values[0]].update(past.open.items())
+                ended[values[0]].update(closed)
+                continue
+            for end, opened, advisory_id in chain(
+                    closed, ((None, opened, a) for a, opened in past.open.items())):
+                low = opened if opened > first else first
+                high = last + 1 if end is None or end > last else end
+                at = bisect_right(days, low) - 1
+                while low < high:  # one piece for each criticality the days had
+                    upto = days[at + 1] if at + 1 < len(days) and days[at + 1] < high else high
+                    pieces[advisory_id, opened, low, upto, values[at]] += 1
+                    low, at = upto, at + 1
+
+        changes: dict[str, tuple] = {}  # advisory_id -> four arrays of daily changes
+
+        def add(advisory_id: str, opened: int, low: int, high: int, value: int,
+                number: int) -> None:
+            if low >= high:
+                return
+            arrays = changes.get(advisory_id)
+            if arrays is None:
+                arrays = changes[advisory_id] = tuple([0] * (size + 1) for _ in range(4))
+            count, late, weighed, late_weighed = arrays
+            total = number * value
+            count[low - first] += number
+            count[high - first] -= number
+            weighed[low - first] += total
+            weighed[high - first] -= total
+            # Overdue from the day after the fix-by day that the severity of a day gives.
+            severity = self._advisories[advisory_id].severity
+            for index, since in enumerate(severity.days):
+                begins = opened + days_to_fix(severity.values[index]) + 1
+                begins = max(low, since, begins)
+                finish = high
+                if index + 1 < len(severity.days) and severity.days[index + 1] < high:
+                    finish = severity.days[index + 1]
+                if begins < finish:
+                    late[begins - first] += number
+                    late[finish - first] -= number
+                    late_weighed[begins - first] += total
+                    late_weighed[finish - first] -= total
+
+        for value, exposures in running.items():
+            for (advisory_id, opened), number in exposures.items():
+                add(advisory_id, opened, max(opened, first), last + 1, value, number)
+        for value, exposures in ended.items():
+            for (end, opened, advisory_id), number in exposures.items():
+                add(advisory_id, opened, max(opened, first), min(end, last + 1), value,
+                    number)
+        for (advisory_id, opened, low, high, value), number in pieces.items():
+            add(advisory_id, opened, low, high, value, number)
+
+        sums: list[list] = [[] for _ in range(size)]
+        for advisory_id, arrays in changes.items():
+            totals = zip(*(accumulate(array) for array in arrays))
+            for rows, (count, late, weighed, late_weighed) in zip(sums, totals):
+                if count:
+                    rows.append((advisory_id, count, late, weighed, late_weighed))
+        return {first + offset: rows for offset, rows in enumerate(sums)}
 
     def deployment_at(self, deployment_id: str, day: int) -> dict:
         """A deployment's record as it stood at the end of `day`."""
