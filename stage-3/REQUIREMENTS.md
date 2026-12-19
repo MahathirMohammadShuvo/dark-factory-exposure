@@ -45,8 +45,12 @@ over; stage-3 decisions start at D24 in `DECISIONS.md`.
 
 | Item | Status | Commit → merge | Evidence |
 |---|---|---|---|
-| S3-W1 | assigned | | |
-| S3-W2 | assigned | | |
-| S3-W3 | assigned | | |
-| S3-W4 | assigned | | |
-| S3-W5 | assigned | | |
+| S3-W1 | merged | 66ffb38 (via bb1247e) → f007e89 | Reviewer PASS (non-plan), then joint: contract 575/2 |
+| S3-W2/W3 | merged | 66f34f7 (via bb1247e) → f007e89 | Reviewer PASS: stage-2 import 9 responses byte-identical, floor kept; history months 3/3 vs model |
+| S3-W6 | merged | 51e59b6 + d30c31f = bb1247e → f007e89; b1779f3 → ecd608a | Reviewer PASS: import 3.70–4.75 s, kill→healthy ~4.2 s; D31 guard test |
+| S3-W4 | merged | 57f3f73 → 9725674 | Reviewer PASS on rules: contract 575/2 incl. spec example and two rule-4 attacks; untuned seeds 201–202 mean 68.2 |
+| S3-W4b | assigned (Optimizer) | | whole-plan deadline (D33); Reviewer finding 1: dense fleet 1000 slots up to 1.45 s under load |
+| S3-W5 | merged | a93ab8e → afac582; ec682ce → 8fd0180; 2fbcb9f → 8ced108 | contract suite + attacks |
+| S3-W7 | assigned (Builder B) | | stage-3 gap tests |
+| S3-W8 | assigned (Builder A) | | dashboard `via` |
+| Stage | awaiting STAGE PASS | | |
