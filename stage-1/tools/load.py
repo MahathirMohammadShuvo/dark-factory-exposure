@@ -15,6 +15,7 @@ fails. Standard library only.
 from __future__ import annotations
 
 import argparse
+import gzip
 import http.client
 import json
 import os
@@ -55,6 +56,7 @@ class Client:
             headers["Authorization"] = f"Bearer {token}"
         if key:
             headers["Idempotency-Key"] = key
+        headers["Accept-Encoding"] = "gzip"      # as the usual HTTP clients do
         data = raw if raw is not None else None if body is None else json.dumps(body).encode()
         for attempt in (1, 2):
             connection = getattr(self.local, "connection", None)
@@ -66,6 +68,8 @@ class Client:
                 connection.request(method, path, body=data, headers=headers)
                 response = connection.getresponse()
                 answer = response.read()
+                if response.getheader("Content-Encoding") == "gzip":
+                    answer = gzip.decompress(answer)
                 if kind:
                     self.times[kind].append(time.monotonic() - began)
                 return response.status, answer
@@ -338,6 +342,9 @@ def run(client: Client, options, container: str | None) -> list[str]:
         raise SystemExit(f"export -> {status}")
     print(f"export: {len(json.loads(document)['entries'])} entries, {len(document) / 1e6:.1f} MB")
     timed("export", export_seconds, REQUEST_LIMIT)
+    if options.save:
+        with open(options.save, "wb") as file:
+            file.write(document)
 
     status, _ = client.call("reset", "POST", "/_test/reset", quarter.reset_body())
     check("reset accepted", status == 204)
@@ -375,6 +382,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--days", type=int, default=180)
     parser.add_argument("--scans-per-day", type=int, default=30)
+    parser.add_argument("--save", help="keep the export document in this file")
     options = parser.parse_args()
 
     if options.url:

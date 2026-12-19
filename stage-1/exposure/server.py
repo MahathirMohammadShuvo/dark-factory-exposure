@@ -13,21 +13,25 @@ On replay (restart or import) the successful requests run through `handle` again
 from __future__ import annotations
 
 import base64
+import gc
+import gzip
 import json
 import math
 import sys
 import threading
 import traceback
+from collections.abc import Mapping
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote
 
 from .core import ApiError, Caller
-from .journal import Journal, encode, export_document, read_document
+from .journal import Journal, decode, encode, export_document, read_document
 
 SUCCESS = (200, 201)
 KEY_LIMIT = 200                      # spec §12
 BODY_LIMIT = 512 * 1024 * 1024       # an import document is the largest body
+COMPRESS_FROM = 1024 * 1024          # in practice only an export is this large
 _INVALID = object()                  # a body that is not JSON
 
 
@@ -55,6 +59,27 @@ class Reply:
     status: int
     body: bytes = b""
     position: int = 0
+
+
+class Recorded(Mapping):
+    """A recorded response as `args["replay"]`, parsed only if a handler reads it."""
+
+    def __init__(self, text: str):
+        self._text, self._value = text, None
+
+    def _parsed(self) -> dict:
+        if self._value is None:
+            self._value = json.loads(self._text)
+        return self._value
+
+    def __getitem__(self, name):
+        return self._parsed()[name]
+
+    def __iter__(self):
+        return iter(self._parsed())
+
+    def __len__(self):
+        return len(self._parsed())
 
 
 def _finite(text: str) -> float:
@@ -221,8 +246,8 @@ class App:
         if key_ok and slot not in state.records:
             self.journal.append(encode({
                 "kind": "request", "method": route.method, "path": path, "key": key,
-                "role": caller.role, "team_id": caller.team_id, "body": canonical,
-                "raw": is_raw, "status": status, "response": response}))
+                "role": caller.role, "team_id": caller.team_id, "raw": is_raw,
+                "status": status}, canonical, response))
             state.records[slot] = Record(fingerprint, status, response)
         return Reply(status, response.encode("utf-8"), self.journal.position)
 
@@ -245,14 +270,14 @@ class App:
         with self._lock:
             state = State(self._from_reset(body))
             canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
-            self.journal.replace([encode({"kind": "reset", "body": canonical})])
+            self.journal.replace([encode({"kind": "reset"}, canonical)])
             self._state = state
             return Reply(204, position=self.journal.position)
 
     def _export(self) -> Reply:
         with self._lock:
-            lines, position = self.journal.lines, self.journal.position
-        return Reply(200, export_document(lines).encode("ascii"), position)
+            (quoted, digest), position = self.journal.snapshot(), self.journal.position
+        return Reply(200, export_document(quoted, digest).encode("ascii"), position)
 
     def _import(self, raw: bytes) -> Reply:
         document = self._object(raw)
@@ -268,32 +293,38 @@ class App:
 
     def _replay(self, lines: list[str]) -> State:
         """The state that a journal's entries describe."""
-        state = State()
-        for line in lines:
-            entry = json.loads(line)
-            if entry["kind"] == "reset":
-                state = State(self._from_reset(json.loads(entry["body"])))
-            elif entry["kind"] == "request":
-                self._replay_request(state, entry)
-            else:
-                raise ValueError("unknown entry")
-        return state
+        collecting = gc.isenabled()
+        gc.disable()          # nothing built here is garbage, so collecting only costs time
+        try:
+            state = State()
+            for line in lines:
+                header, texts = decode(line)
+                if header["kind"] == "reset":
+                    state = State(self._from_reset(json.loads(texts[0])))
+                elif header["kind"] == "request":
+                    self._replay_request(state, header, *texts)
+                else:
+                    raise ValueError("unknown entry")
+            return state
+        finally:
+            if collecting:
+                gc.enable()
 
-    def _replay_request(self, state: State, entry: dict) -> None:
-        caller = Caller(entry["role"], entry["team_id"])
-        status, response = entry["status"], entry["response"]
+    def _replay_request(self, state: State, header: dict, body: str, response: str) -> None:
+        caller = Caller(header["role"], header["team_id"])
+        status = header["status"]
         if status in SUCCESS:     # a refusal changed nothing: only its response is kept
-            segments = [unquote(part) for part in entry["path"].split("/")]
-            route, params = self._match(entry["method"], segments)
-            args = route.parse(json.loads(entry["body"]), {})
-            args["replay"] = json.loads(response)
+            segments = [unquote(part) for part in header["path"].split("/")]
+            route, params = self._match(header["method"], segments)
+            args = route.parse(json.loads(body), {})
+            args["replay"] = Recorded(response)
             route.check_path(state.fleet, caller, params)
             replayed, _ = route.handle(state.fleet, caller, params, args)
             if replayed != status:
                 raise ValueError("replay diverged")
             self._accept_day(state.fleet, status, args.get("day"))
-        fingerprint = (entry["method"], entry["path"], entry["raw"], entry["body"])
-        state.records[(caller.scope, entry["key"])] = Record(fingerprint, status, response)
+        fingerprint = (header["method"], header["path"], header["raw"], body)
+        state.records[(caller.scope, header["key"])] = Record(fingerprint, status, response)
 
 
 # ---- sockets -------------------------------------------------------------------------
@@ -363,14 +394,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, reply: Reply) -> None:
         head = [f"HTTP/1.1 {reply.status} {REASONS.get(reply.status, 'Response')}"]
+        body = reply.body
+        headers = getattr(self, "headers", None)      # absent if the request line was bad
+        if len(body) >= COMPRESS_FROM and headers is not None \
+                and "gzip" in (headers.get("Accept-Encoding") or "").lower():
+            body = gzip.compress(body, compresslevel=1)
+            head.append("Content-Encoding: gzip")
         if reply.status != 204:
             head.append("Content-Type: application/json")
-            head.append(f"Content-Length: {len(reply.body)}")
+            head.append(f"Content-Length: {len(body)}")
         if self.close_connection:
             head.append("Connection: close")
         data = ("\r\n".join(head) + "\r\n\r\n").encode("latin-1")
         if self.command != "HEAD":
-            data += reply.body
+            data += body
         self.wfile.write(data)
 
     def send_error(self, code, message=None, explain=None):
