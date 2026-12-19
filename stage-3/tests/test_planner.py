@@ -6,6 +6,7 @@ import time
 
 from exposure.bundles import SEARCHED_IN_FULL
 from exposure.domain import Fleet, Requirement, Version
+from exposure import planner
 from exposure.planner import plan
 from exposure.versions import order
 from test_domain_support import FEED, OPS, SCANNER, Service, reset_body
@@ -501,3 +502,15 @@ def test_S3_R6_a_set_of_three_or_four_is_found_among_ten_tied_packages():
 def test_S3_R6_D32_a_tangle_beyond_it_is_still_answered_within_the_time_limit():
     size = 3 * SEARCHED_IN_FULL
     assert len(upgrades_of(_tangle(size, satisfiable=True), 0, size)) == size
+
+
+def test_S3_R6_D33_a_plan_stops_at_the_hard_limit_keeps_rule_3_and_says_so(capsys):
+    fleet = _tangle(10, True).fleet
+    limit, planner.HARD_STOP = planner.HARD_STOP, -1.0      # as if no time were left at all
+    try:
+        assert plan(fleet, 0, 10) == []
+    finally:
+        planner.HARD_STOP = limit
+    assert "cut at the time limit" in capsys.readouterr().err
+    assert len(plan(fleet, 0, 10)) == 10
+    assert "cut at the time limit" not in capsys.readouterr().err

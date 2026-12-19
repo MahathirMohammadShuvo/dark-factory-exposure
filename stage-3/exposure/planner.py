@@ -31,9 +31,12 @@ set can take exponential time, so the plan watches the clock:
 * `RULE_4_UNTIL` seconds after it was begun, the rule-4 search stops searching tangles of more
   than `bundles.SEARCHED_IN_FULL` (8) packages tied by requirements. It still adds every upgrade
   that needs nothing else and every set already found that fits.
+* `HARD_STOP` seconds after it was begun (D33), the plan stops adding upgrades altogether and
+  answers with what it has, leaving the rest of the second for the answer to be written.
 
-Deployments whose tangles are 8 packages or fewer are always searched to the end. A set of a
-larger tangle that the search had not reached by the deadline can be missed.
+Deployments whose tangles are 8 packages or fewer are always searched to the end unless the hard
+stop comes first. Past a limit, a set that the search had not reached can be missed, so a plan
+may be short of its slots (rule 4) on a fleet far denser than the spec's examples; it is logged.
 
 Slots still free go to moving old
 versions, on the most critical deployments and most advised packages first, to releases no
@@ -47,6 +50,8 @@ from __future__ import annotations
 
 import gc
 import heapq
+import itertools
+import sys
 from time import perf_counter
 
 from .bundles import SEARCHED_IN_FULL, Package, Site
@@ -65,9 +70,11 @@ TOGETHER_ALLOWANCE = 3000  # and the joint searches before the exhaustive ones o
 RANKING_UNTIL = 0.15    # seconds into a plan when the ranking stops
 LEAST_RANKING = 0.04    # which it may go on for this long at least, however slow the machine
 RULE_4_UNTIL = 0.22     # and when rule 4 stops searching large tangles (D32)
+HARD_STOP = 0.45        # and when the plan stops adding upgrades altogether (D33)
 MOST_RECALLED = 8       # sets remembered for a release, to try on other deployments
 TRIED_WHEN_LATE = 2     # releases of a package tried against found sets once the time is up
 OWN_SLOT = "plain"  # the ecosystem whose upgrades never share a slot
+_cut_short = itertools.count(1)     # plans that a time limit has cut, since the start
 
 
 def requirements(fleet: Fleet, name, release) -> list:
@@ -139,19 +146,37 @@ class Planner:
         self.paid_of: dict = {}      # the same, package -> [release index]
         self.chosen: dict = {}       # deployment_id -> {package: release index}
         self.demands: dict = {}      # deployment_id -> {package: intervals chosen releases ask}
-        self.sites: dict = {}        # deployment_id -> Site, for those that may be upgraded
+        self.sites: dict = {}        # deployment_id -> Site, made when first asked for
+        self.open: dict = {}         # deployment_id -> Deployment, those that may be upgraded
+        self.cut = False             # whether a time limit left something undone
         self.waits: dict = {}
         self.criticality: dict = {}
         for deployment in fleet.deployments_in_window(day):
             deployment_id = deployment.deployment_id
-            running = {name: self.catalog[name].index(release.key)
-                       for name, release in deployment.packages.items()}
-            self.sites[deployment_id] = Site(running, self.catalog)
+            self.open[deployment_id] = deployment
             self.waits[deployment_id] = _wait(deployment, day)
             self.criticality[deployment_id] = deployment.criticality
             self.chosen[deployment_id] = {}
             self.demands[deployment_id] = {}
-        self.ranked_until = max(self.begun + RANKING_UNTIL, perf_counter() + LEAST_RANKING)
+        self.stop_at = self.begun + HARD_STOP
+        self.ranked_until = min(self.stop_at, max(self.begun + RANKING_UNTIL,
+                                                  perf_counter() + LEAST_RANKING))
+
+    def site(self, deployment_id: str) -> Site:
+        found = self.sites.get(deployment_id)
+        if found is None:
+            packages = self.open[deployment_id].packages
+            found = self.sites[deployment_id] = Site(
+                {name: self.catalog[name].index(release.key)
+                 for name, release in packages.items()}, self.catalog)
+        return found
+
+    def stopped(self) -> bool:
+        """Whether the plan's time for adding upgrades is over (D33)."""
+        if perf_counter() <= self.stop_at:
+            return False
+        self.cut = True
+        return True
 
     # ---- what things are worth ---------------------------------------------------------
 
@@ -206,7 +231,7 @@ class Planner:
         """`worth` of moving one package of a deployment to the release at `index`."""
         package = self.catalog[name]
         return self.worth(deployment_id, package, self.weights[deployment_id].get(name, {}),
-                          package.masks[self.sites[deployment_id].running[name]],
+                          package.masks[self.site(deployment_id).running[name]],
                           package.masks[index])
 
     def closes(self, deployment_id: str, name, index: int) -> int:
@@ -246,7 +271,7 @@ class Planner:
         if not more:
             return None
         # What is already chosen holds together, so only what touches `more` needs a look.
-        site, demands, catalog = self.sites[deployment_id], self.demands[deployment_id], \
+        site, demands, catalog = self.site(deployment_id), self.demands[deployment_id], \
             self.catalog
         for name, index in more.items():
             if name in demands and any(
@@ -270,7 +295,7 @@ class Planner:
 
     def best_bundle(self, deployment_id: str, name) -> tuple[int, dict] | None:
         """(value, upgrades) of the best way, for each slot, to close something of `name`."""
-        site, best = self.sites[deployment_id], None
+        site, best = self.site(deployment_id), None
         package = self.catalog[name]
         mine = self.weights[deployment_id][name]
         clean = package.clean
@@ -336,7 +361,7 @@ class Planner:
 
     def recall(self, deployment_id: str, name, index: int) -> dict | None:
         """What is left to add of a set already found, when it holds here and fits."""
-        running = self.sites[deployment_id].running
+        running = self.site(deployment_id).running
         for bundle in self.answers.get((name, index), ()):
             if all(n in running and running[n] < i for n, i in bundle.items()):
                 more = self.joins(deployment_id, bundle)
@@ -347,9 +372,10 @@ class Planner:
     def closing(self) -> None:
         """Take bundles by value for each slot until none that closes anything fits."""
         groups: dict = {}       # (deployment for plain or "", upgrades) -> [value, wait, ids]
-        for deployment_id, site in self.sites.items():
+        for deployment_id in self.open:
             if perf_counter() > self.ranked_until:
                 break       # what is left is filled, unranked, by `complete`
+            site = self.site(deployment_id)
             moving: set = set()     # packages an earlier bundle of this deployment moves
             for name in self.weights[deployment_id]:
                 if name not in site.running or name in moving:
@@ -397,6 +423,8 @@ class Planner:
             bundle = dict(key[1])
             before = set(self.paid)
             for deployment_id in groups[key][2]:
+                if self.stopped():
+                    return
                 more = self.joins(deployment_id, bundle)
                 if more is None or not self.fits(more):
                     continue
@@ -412,7 +440,10 @@ class Planner:
         paid: dict = {}
         for name, index in self.paid:
             paid.setdefault(name, []).append(index)
-        for deployment_id, site in self.sites.items():
+        for deployment_id in self.open:
+            if self.stopped():
+                return
+            site = self.site(deployment_id)
             for name, running in site.running.items():
                 if name not in paid or name in self.chosen[deployment_id]:
                     continue
@@ -430,9 +461,10 @@ class Planner:
     def together(self) -> None:
         """While slots are left, mend all of a deployment's exposed packages in one search:
         one search does the work of many, and packages bound together move as one."""
-        for deployment_id, site in self.sites.items():
-            if self.used >= self.slots:
+        for deployment_id in self.open:
+            if self.used >= self.slots or perf_counter() >= self.ranked_until:
                 return
+            site = self.site(deployment_id)
             have = self.chosen[deployment_id]
             asked = {}
             for name in self.weights[deployment_id]:
@@ -444,7 +476,7 @@ class Planner:
                                   if self.closes(deployment_id, name, i)), None)
                 if index is not None:
                     asked[name] = index
-            if len(asked) > 1 and self.allowance[0] > 0 and perf_counter() < self.ranked_until:
+            if len(asked) > 1 and self.allowance[0] > 0:
                 bundle = site.solve(asked, have, self.slots - self.used, self.price,
                                     self.allowance)
                 if bundle is not None:
@@ -457,11 +489,16 @@ class Planner:
         added = True
         while added and self.used < self.slots:
             added = False
-            for deployment_id, site in self.sites.items():
+            for deployment_id in self.open:
+                if self.stopped():
+                    return
+                site = self.site(deployment_id)
                 have, demands = self.chosen[deployment_id], self.demands[deployment_id]
                 for name, mine in self.weights[deployment_id].items():
                     if self.used >= self.slots:
                         return      # full: rule 4 asks for no more
+                    if self.stopped():
+                        return
                     if name in have or name not in site.running:
                         continue
                     if self.add_closing(deployment_id, site, name, mine, have, demands):
@@ -486,6 +523,7 @@ class Planner:
                     self.take(deployment_id, bundle)
                     return True
         late = self.late(RULE_4_UNTIL) and len(site.around(name)) > SEARCHED_IN_FULL
+        self.cut = self.cut or late
         for index in closers[:TRIED_WHEN_LATE] if late else closers:
             if site.free(name, index):
                 continue
@@ -507,7 +545,10 @@ class Planner:
     def move_on(self) -> None:
         """Spend slots still free on releases that no advisory covers."""
         groups: dict = {}       # (package, index, deployment for plain or "") -> [score, ids]
-        for deployment_id, site in self.sites.items():
+        for deployment_id in self.open:
+            if self.stopped():
+                break
+            site = self.site(deployment_id)
             for name, running in site.running.items():
                 if name in self.chosen[deployment_id] or name in self.weights[deployment_id]:
                     continue
@@ -524,6 +565,8 @@ class Planner:
         for key in sorted(groups, key=lambda k: (-groups[k][0], k)):
             name, index, _ = key
             for deployment_id in groups[key][1]:
+                if self.stopped():
+                    return
                 if self.price(name, index) > self.slots - self.used:
                     continue
                 if self.joins(deployment_id, {name: index}):
@@ -559,10 +602,13 @@ def plan(fleet: Fleet, day: int, slots: int) -> list[dict]:
 def _plan(fleet: Fleet, day: int, slots: int) -> list[dict]:
     planner = Planner(fleet, day, slots)
     planner.closing()
-    planner.riders()
     planner.allowance = [TOGETHER_ALLOWANCE]
     planner.together()
-    planner.complete()
+    planner.complete()      # rule 4 before the upgrades that only lower the loss
+    planner.riders()
     planner.move_on()
     planner.complete()      # what moving on has paid for may have made a set fit
+    if planner.cut:
+        print(f"plan for day {day}: cut at the time limit ({next(_cut_short)} since the start)",
+              file=sys.stderr, flush=True)
     return planner.upgrades()
