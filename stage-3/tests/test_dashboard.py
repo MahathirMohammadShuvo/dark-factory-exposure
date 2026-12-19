@@ -29,7 +29,8 @@ class Fleet:
             "deployment_id": f"d{n:03}", "advisory_id": "A1",
             "ecosystem": "heron" if n % 3 == 0 else "wren", "package": "libz",
             "version": f"1.{n}", "opened_day": 1, "fix_by": 30 + n,
-            "exploited": n in (1, 2), "overdue": n in (2, 3)} for n in range(1, 61)]
+            "exploited": n in (1, 2), "overdue": n in (2, 3),
+            "via": ["api", "worker"] if n == 1 else []} for n in range(1, 61)]
 
     @classmethod
     def from_reset(cls, body):
@@ -173,6 +174,7 @@ def test_S2_R20_opening_shows_the_summary_and_the_first_fifty(page):
         == ["41", "60", "9", "14", "187400"]
     assert rows(page) == [f"exposure-d{n:03}/A1" for n in range(1, 51)]
     assert shown(page, "exposure-d001/A1-package") == "wren libz"
+    assert "api, worker" in shown(page, "exposure-d001/A1")      # what brings it in (stage 3)
     assert shown(page, "exposure-d003/A1-package") == "heron libz"
     assert shown(page, "exposure-d001/A1-version") == "1.1"
     assert shown(page, "exposure-d001/A1-due") == "31"
