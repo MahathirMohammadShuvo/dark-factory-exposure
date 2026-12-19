@@ -6,7 +6,7 @@ and prints each quarter's loss, its score against the starting policy and the sl
 
 `--candidate` and `--baseline` take a base URL or a stage folder, which is then served with
 this Python on a free port and a temporary data folder. Without `--baseline`, the starting
-policy of spec §14 is played in process (`lab.py`); it makes the same plans a §14 service does.
+policy of stage 2 is played in process (`lab.py`); it makes the same plans a service following it does.
 A quarter that breaks a rule, answers after 1 s or misreports scores 0. The last line is the
 one number to compare runs by.
 """
@@ -25,7 +25,7 @@ import httpx
 import kit
 import lab
 
-sim = kit.world(1)
+sim = kit.world()
 
 
 def free_port() -> int:
@@ -71,7 +71,7 @@ def quarter_score(loss: int, start_loss: int) -> float:
 def play(url: str, seed: int, profile: str) -> dict:
     service = sim.Http(url)
     try:
-        world = sim.World(kit.quarter(seed, profile), service, 1)
+        world = sim.World(kit.quarter(seed, profile), service, kit.STAGE)
         world.play()
         sim.audit(world)
         world.replay_last()

@@ -7,7 +7,6 @@ import pytest
 from exposure.core import ApiError, Caller
 from exposure.domain import Fleet, weight
 from exposure.routes import ROUTES
-from exposure.versions import in_ranges
 from test_domain_support import FEED, OPS, SCANNER, Service, reset_body
 
 
@@ -27,6 +26,8 @@ def test_S1_R18_each_route_has_the_roles_and_key_rule_of_the_spec():
     assert table == {
         ("POST", "/tokens"): ({"ops"}, True),
         ("POST", "/releases"): ({"feed"}, True),
+        ("POST", "/yanks"): ({"feed"}, True),
+        ("POST", "/freezes"): ({"ops", "team"}, True),
         ("POST", "/advisories"): ({"feed"}, True),
         ("POST", "/advisories/{advisory_id}/exploited"): ({"feed"}, True),
         ("GET", "/advisories/{advisory_id}"): ({"ops"}, False),
@@ -161,7 +162,7 @@ def test_S1_R21_a_release_is_published_once():
     service = Service()
     body = {"package": "libz", "version": "1.2.0", "day": 3}
     status, answer = service.call(FEED, "POST", "/releases", body)
-    assert (status, answer) == (201, {"release": body})
+    assert (status, answer) == (201, {"release": {"ecosystem": "plain", **body}})
     assert service.refused(FEED, "POST", "/releases", body) == (409, "already_released")
 
 
@@ -187,7 +188,8 @@ def test_S1_R22_an_advisory_is_published_before_its_package_has_a_release():
     service = Service()
     status, answer = service.call(FEED, "POST", "/advisories", ADVISORY)
     want = {key: value for key, value in ADVISORY.items() if key != "day"}
-    assert (status, answer) == (201, {"advisory": {**want, "published_day": 3,
+    assert (status, answer) == (201, {"advisory": {"ecosystem": "plain", **want,
+                                                   "published_day": 3,
                                                    "exploited_day": None}})
     assert service.ok(OPS, "GET", "/advisories/A1") == answer
     assert service.refused(FEED, "POST", "/advisories", ADVISORY) == (409, "already_exists")
@@ -236,8 +238,9 @@ def test_S1_R24_a_scan_replaces_what_a_deployment_runs():
     service.release("1.0.0")
     service.release("2.0.0", package="liba")
     record = service.scan("d1", day=4, libz="1.0.0", liba="2.0.0")
-    assert record["packages"] == [{"package": "liba", "version": "2.0.0"},
-                                  {"package": "libz", "version": "1.0.0"}]
+    assert record["packages"] == [
+        {"ecosystem": "plain", "package": "liba", "version": "2.0.0"},
+        {"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]
     assert record["last_scan_day"] == 4
     assert service.scan("d1", day=5)["packages"] == []
     assert service.ok(OPS, "GET", "/deployments/d1")["deployment"]["last_scan_day"] == 5
@@ -352,7 +355,8 @@ def test_S1_R5_the_fix_by_day_follows_the_severity_at_opening(severity, days):
 def test_S1_R28_a_record_has_the_fields_of_the_spec():
     service = with_libz(Service())
     assert service.exposures() == [{
-        "deployment_id": "d1", "advisory_id": "A1", "package": "libz", "version": "1.0.0",
+        "deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain", "package": "libz",
+        "version": "1.0.0",
         "opened_day": 0, "fix_by": 30, "exploited": False, "overdue": False}]
 
 
@@ -468,7 +472,7 @@ def test_S1_R30_one_plan_per_day_and_it_changes_nothing_that_runs():
     service = with_libz(Service())
     assert service.plan(day=0, slots=1) == [("d1", "libz", "1.2.0")]
     assert service.ok(OPS, "GET", "/deployments/d1")["deployment"]["packages"] == [
-        {"package": "libz", "version": "1.0.0"}]
+        {"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]
     assert len(service.exposures()) == 1
     assert service.refused(OPS, "POST", "/plans",
                            {"day": 0, "slots": 1}) == (409, "already_planned")
@@ -497,7 +501,7 @@ def test_S1_R1_only_a_scan_changes_what_a_deployment_runs():
     service.release("2.0.0")
     service.advise("A2")
     assert service.ok(OPS, "GET", "/deployments/d1")["deployment"]["packages"] == [
-        {"package": "libz", "version": "1.0.0"}]
+        {"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]
 
 
 def test_S1_R36_a_replayed_plan_is_restored_not_decided_again():
@@ -507,8 +511,10 @@ def test_S1_R36_a_replayed_plan_is_restored_not_decided_again():
     args = route.parse({"day": 0, "slots": 1}, {})
     args["replay"] = {"plan": {"day": 0, "slots": 1, "upgrades": [given]}}
     status, answer = route.handle(service.fleet, Caller("ops"), {}, args)
-    assert (status, answer["plan"]["upgrades"]) == (201, [given])
-    assert service.fleet.plans == {0: [given]}
+    # A recorded stage-1 upgrade names no ecosystem: its package is plain.
+    restored = {"ecosystem": "plain", **given}
+    assert (status, answer["plan"]["upgrades"]) == (201, [restored])
+    assert service.fleet.plans == {0: [restored]}
 
 
 def test_S1_R32_the_summary_equals_the_sum_over_the_open_exposures():
@@ -549,7 +555,7 @@ def test_S1_R32_the_summary_equals_the_sum_over_the_open_exposures():
             for deployment_id, deployment in fleet.deployments.items()
             for advisory in fleet.advisories.values()
             if advisory.package in deployment.packages
-            and in_ranges(deployment.packages[advisory.package], advisory.ranges)), step
+            and advisory.covers(deployment.packages[advisory.package].key)), step
         assert service.summary() == {
             "day": fleet.max_day,
             "open_exposures": len(rows),
@@ -581,12 +587,13 @@ def test_S1_R27_the_grouping_by_package_follows_the_open_exposures():
     deployment = service.fleet.deployments["d1"]
 
     def groups():
-        return {package: sorted(group) for package, group in
+        assert {ecosystem for ecosystem, _ in deployment.exposures_by_package} <= {"plain"}
+        return {name: sorted(group) for (_, name), group in
                 deployment.exposures_by_package.items()}
 
     service.scan("d1", libz="1.0.0", liba="1.0.0")
     assert groups() == {"libz": ["A1", "A2"], "liba": ["B1"]}
-    assert deployment.exposures_by_package["libz"]["A1"] == deployment.exposures["A1"]
+    assert deployment.exposures_by_package["plain", "libz"]["A1"] == deployment.exposures["A1"]
     service.scan("d1", liba="1.0.0")
     assert groups() == {"liba": ["B1"]}
     service.scan("d1")

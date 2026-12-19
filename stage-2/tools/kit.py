@@ -18,7 +18,10 @@ def test_folder() -> pathlib.Path:
     return folder
 
 
-def world(stage: int = 1):
+STAGE = 2
+
+
+def world(stage: int = STAGE):
     """The stage's `world_<stage>` module."""
     path = str(test_folder())
     if path not in sys.path:
@@ -38,7 +41,7 @@ PROFILES = {
 }
 
 
-def quarter(seed: int, profile: str, stage: int = 1) -> dict:
+def quarter(seed: int, profile: str, stage: int = STAGE) -> dict:
     sizes, factor = PROFILES[profile]
     made = world(stage).make_quarter(seed, **sizes)
     for day in made["days"]:

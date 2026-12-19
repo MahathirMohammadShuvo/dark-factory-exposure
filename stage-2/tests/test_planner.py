@@ -1,11 +1,12 @@
-"""The plan of a day: rules 3 and 4 of spec §1, and what the planner prefers."""
+"""The plan of a day: rules 3 and 4 of spec §1 with stage 2's slots, yanks and freezes, and what
+the planner prefers."""
 import random
 import time
 
-from exposure.domain import Fleet
+from exposure.domain import Fleet, Version
 from exposure.planner import plan
-from exposure.versions import in_ranges, parse_version
-from test_domain_support import Service, reset_body
+from exposure.versions import order
+from test_domain_support import FEED, OPS, SCANNER, Service, reset_body
 
 EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
 
@@ -81,87 +82,189 @@ def test_S1_R3_spare_slots_move_old_versions_only_to_releases_no_advisory_covers
     assert service.plan(day=7, slots=0) == []
 
 
+def release(service, ecosystem, package, version):
+    service.ok(FEED, "POST", "/releases",
+               {"ecosystem": ecosystem, "package": package, "version": version, "day": 0})
+
+
+def advise(service, advisory_id, ecosystem, package, ranges, severity=75):
+    service.ok(FEED, "POST", "/advisories", {
+        "advisory_id": advisory_id, "ecosystem": ecosystem, "package": package,
+        "ranges": [{"introduced": low, "fixed": high} for low, high in ranges],
+        "severity": severity, "likelihood": 10, "day": 0})
+
+
+def scan(service, deployment_id, *running):
+    service.ok(SCANNER, "POST", f"/deployments/{deployment_id}/scans", {"day": 0, "packages": [
+        {"ecosystem": e, "package": p, "version": v} for e, p, v in running]})
+
+
+def upgrades_of(service, day, slots):
+    return service.ok(OPS, "POST", "/plans", {"day": day, "slots": slots})["plan"]["upgrades"]
+
+
+def slots_taken(upgrades) -> int:
+    """Stage 2, "Plans": a plain upgrade takes a slot; the upgrades of one other package to one
+    version share one."""
+    shared = {(u["ecosystem"], u["package"], order(u["ecosystem"], u["version"]))
+              for u in upgrades if u["ecosystem"] != "plain"}
+    return len(shared) + sum(u["ecosystem"] == "plain" for u in upgrades)
+
+
+THREE = (("d1", "t1", 3, [0]), ("d2", "t1", 3, [0]), ("d3", "t1", 3, [0]))
+
+
+def one_package(ecosystem, versions=("1.0.0", "2.0.0"), deployments=THREE) -> Service:
+    service = Service(*deployments)
+    for version in versions:
+        release(service, ecosystem, "libz", version)
+    advise(service, "A1", ecosystem, "libz", [(None, versions[-1])])
+    for deployment in service.fleet.deployment_ids:
+        scan(service, deployment, (ecosystem, "libz", versions[0]))
+    return service
+
+
+def test_S2_R13_upgrades_to_one_release_share_a_slot():
+    for ecosystem, newest in (("wren", "2.0.0"), ("heron", "2.0"), ("crane", "1.0-2")):
+        service = one_package(ecosystem, ("1.0.0" if ecosystem == "wren" else "1.0", newest))
+        upgrades = upgrades_of(service, 0, 1)
+        assert [(u["deployment_id"], u["ecosystem"], u["version"]) for u in upgrades] == [
+            (d, ecosystem, newest) for d in ("d1", "d2", "d3")]
+
+
+def test_S2_R13_each_plain_upgrade_takes_its_own_slot():
+    assert len(upgrades_of(one_package("plain"), 0, 2)) == 2
+
+
+def test_S2_R15_a_yanked_release_is_never_the_target():
+    service = one_package("heron", ("1.0", "2.0", "3.0"))
+    service.ok(FEED, "POST", "/yanks",
+               {"ecosystem": "heron", "package": "libz", "version": "3.0.0", "day": 0})
+    # 3.0 is the only release outside the advisory, so nothing closes it any more.
+    assert upgrades_of(service, 0, 5) == []
+
+
+def test_S2_R17_a_frozen_deployment_has_no_upgrade():
+    service = one_package("wren")
+    service.ok(OPS, "POST", "/freezes", {"deployment_id": "d2", "from": 0, "until": 7, "day": 0})
+    assert [u["deployment_id"] for u in upgrades_of(service, 0, 5)] == ["d1", "d3"]
+    assert [u["deployment_id"] for u in upgrades_of(service, 7, 5)] == ["d1", "d3"]
+    assert [u["deployment_id"] for u in upgrades_of(service, 14, 5)] == ["d1", "d2", "d3"]
+
+
+def test_S2_R8_the_upgrade_names_the_release_as_it_was_released():
+    service = one_package("heron", ("1.0", "2.0.0"))
+    assert {u["version"] for u in upgrades_of(service, 0, 1)} == {"2.0.0"}
+
+
+VERSIONS = {
+    "plain": [f"1.{minor}.0" for minor in range(6)],
+    "wren": ["1.0.0-alpha", "1.0.0-rc.1", "1.0.0", "1.1.0+b7", "1.2.0-beta.2", "1.2.0"],
+    "heron": ["1.0.dev1", "1.0a1", "1.0", "1.0.post1", "1.1rc2", "1!0.1"],
+    "crane": ["1.0~rc1-1", "1.0-1", "1.0-2", "1.0+dfsg1-1", "1.1-1", "1:0.1-1"],
+}
+PACKAGES = [("plain", "liba"), ("wren", "liba"), ("wren", "libb"), ("heron", "libc"),
+            ("crane", "libd")]
+
+
 def _random_service(seed: int) -> Service:
     rng = random.Random(seed)
     service = Service(*[(f"d{i:02}", "t1", rng.randint(1, 5),
                          sorted(rng.sample(EVERY_DAY, rng.randint(1, 3))))
                         for i in range(12)])
-    names = ["liba", "libb", "libc", "libd"]
-    versions = [f"1.{minor}.0" for minor in range(6)]
-    for name in names:
-        for version in versions:
-            service.release(version, package=name)
-    for number in range(20):
-        ranges = []
+    for ecosystem, name in PACKAGES:
+        for version in VERSIONS[ecosystem]:
+            release(service, ecosystem, name, version)
+    for number in range(24):
+        ecosystem, name = rng.choice(PACKAGES)
+        versions, ranges = VERSIONS[ecosystem], []
         for _ in range(rng.randint(1, 3)):
             low, high = sorted(rng.sample(range(6), 2))
             ranges.append((None if rng.random() < 0.2 else versions[low],
                            None if rng.random() < 0.2 else versions[high]))
-        service.advise(f"A{number:02}", package=rng.choice(names),
-                       severity=rng.randint(0, 100), ranges=ranges)
+        advise(service, f"A{number:02}", ecosystem, name, ranges, rng.randint(0, 100))
     for deployment_id in service.fleet.deployment_ids:
-        service.scan(deployment_id, **{name: rng.choice(versions)
-                                       for name in rng.sample(names, rng.randint(0, 4))})
+        scan(service, deployment_id, *[(e, p, rng.choice(VERSIONS[e]))
+                                       for e, p in rng.sample(PACKAGES, rng.randint(0, 5))])
+    for _ in range(rng.randint(0, 6)):
+        ecosystem, name = rng.choice(PACKAGES)
+        service.call(FEED, "POST", "/yanks", {
+            "ecosystem": ecosystem, "package": name,
+            "version": rng.choice(VERSIONS[ecosystem]), "day": 0})
+    for _ in range(rng.randint(0, 4)):
+        start = rng.randrange(7)
+        service.ok(OPS, "POST", "/freezes", {
+            "deployment_id": rng.choice(service.fleet.deployment_ids), "from": start,
+            "until": start + rng.randrange(4), "day": 0})
     return service
 
 
-def test_S1_R3_R4_every_plan_is_allowed_and_is_short_only_when_nothing_would_close():
-    for seed in range(300):
+def test_S2_R13_R15_R17_every_plan_is_allowed_and_is_short_only_when_nothing_would_close():
+    for seed in range(400):
         service = _random_service(seed)
-        fleet, day, slots = service.fleet, seed % 7, seed % 25
+        fleet, day, slots = service.fleet, seed % 7, seed % 19
         upgrades = plan(fleet, day, slots)
         assert upgrades == plan(fleet, day, slots), seed
-        done = {(u["deployment_id"], u["package"]) for u in upgrades}
-        assert len(upgrades) <= slots and len(done) == len(upgrades), seed
+        done = {(u["deployment_id"], (u["ecosystem"], u["package"])) for u in upgrades}
+        assert len(done) == len(upgrades) and slots_taken(upgrades) <= slots, seed
         for upgrade in upgrades:
             deployment = fleet.deployments[upgrade["deployment_id"]]
-            target = parse_version(upgrade["version"])
-            assert deployment.in_window(day), seed
-            assert target > deployment.packages[upgrade["package"]], seed
-            assert fleet.is_released(upgrade["package"], target), seed
-        if len(upgrades) == slots:
+            package = (upgrade["ecosystem"], upgrade["package"])
+            target = order(upgrade["ecosystem"], upgrade["version"])
+            assert deployment.in_window(day) and not deployment.is_frozen(day), seed
+            assert target > deployment.packages[package].key, seed
+            assert fleet.released(package, target).text == upgrade["version"], seed
+            assert not fleet.is_yanked(package, target), seed
+        if slots_taken(upgrades) == slots:
             continue
-        for row in service.exposures("?limit=500"):
-            deployment = fleet.deployments[row["deployment_id"]]
-            advisory = fleet.advisories[row["advisory_id"]]
-            if not deployment.in_window(day) or (row["deployment_id"], row["package"]) in done:
-                continue
-            running = parse_version(row["version"])
-            closers = [v for v in fleet.releases[row["package"]]
-                       if v > running and not in_ranges(v, advisory.ranges)]
-            assert not closers, (seed, row)
+        for deployment in fleet.deployments_in_window(day):
+            for advisory_id in deployment.exposures:
+                advisory = fleet.advisories[advisory_id]
+                if (deployment.deployment_id, advisory.package) in done:
+                    continue
+                running = deployment.packages[advisory.package].key
+                closers = [r.text for r in fleet.releases[advisory.package]
+                           if r.key > running and not advisory.covers(r.key)
+                           and not fleet.is_yanked(advisory.package, r.key)]
+                assert not closers, (seed, deployment.deployment_id, advisory_id)
 
 
-def _full_fleet(packages: int, releases: int, spread: int) -> Fleet:
+def _version(patch: int) -> Version:
+    return Version(order("wren", f"1.0.{patch}"), f"1.0.{patch}")
+
+
+def _full_fleet(packages: int, releases: int, spread: int, ecosystem: str) -> Fleet:
     """300 deployments running 30 packages each and 600 advisories."""
     deployments = [(f"d{i:03}", "t1", 1 + i % 5, EVERY_DAY) for i in range(300)]
     fleet = Fleet.from_reset(reset_body(*deployments))
-    names = [f"lib{i:03}" for i in range(packages)]
+    names = [(ecosystem, f"lib{i:03}") for i in range(packages)]
+    versions = [_version(patch) for patch in range(releases)]
     for name in names:
-        for patch in range(releases):
-            fleet.release(name, (1, 0, patch))
+        for version in versions:
+            fleet.release(name, version)
     rng = random.Random(1)
     for deployment_id in fleet.deployment_ids:
-        fleet.scan(deployment_id, {name: (1, 0, rng.randrange(5))
+        fleet.scan(deployment_id, {name: versions[rng.randrange(5)]
                                    for name in rng.sample(names, min(30, packages))}, 0)
     for number in range(600):
         low = rng.randrange(releases - 1)
         fleet.publish(f"A{number:03}", names[number % spread],
-                      (((1, 0, low), (1, 0, rng.randrange(low + 1, releases))),),
+                      ((versions[low], versions[rng.randrange(low + 1, releases)]),),
                       number % 101, 100, 0)
     return fleet
 
 
-def test_S1_R8_a_plan_at_full_data_volume_is_fast():
-    fleet = _full_fleet(packages=100, releases=30, spread=100)
-    started = time.perf_counter()
-    upgrades = plan(fleet, 0, 1000)
-    assert time.perf_counter() - started < 0.5
-    assert len(upgrades) == 1000
+def test_S2_R8_a_plan_at_full_data_volume_is_fast():
+    for ecosystem, expected in (("plain", 1000), ("wren", None)):
+        fleet = _full_fleet(packages=100, releases=30, spread=100, ecosystem=ecosystem)
+        started = time.perf_counter()
+        upgrades = plan(fleet, 0, 1000)
+        assert time.perf_counter() - started < 0.5
+        assert expected is None or len(upgrades) == expected
 
 
-def test_S1_R8_a_plan_stays_fast_when_releases_and_advisories_pile_on_a_few_packages():
-    fleet = _full_fleet(packages=30, releases=100, spread=2)
+def test_S2_R8_a_plan_stays_fast_when_releases_and_advisories_pile_on_a_few_packages():
+    fleet = _full_fleet(packages=30, releases=100, spread=2, ecosystem="wren")
     started = time.perf_counter()
     plan(fleet, 0, 1000)
     assert time.perf_counter() - started < 0.7
