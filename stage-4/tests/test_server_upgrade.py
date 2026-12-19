@@ -125,9 +125,10 @@ def upgraded(tmp_path_factory):
 
 
 def bare(value):
-    """A record without the fields later stages add: `ecosystem` and `via`."""
+    """A record without the fields later stages add."""
     if isinstance(value, dict):
-        return {k: bare(v) for k, v in value.items() if k not in ("ecosystem", "via")}
+        return {k: bare(v) for k, v in value.items() if k not in (
+            "ecosystem", "via", "accepted_until", "amended_day", "withdrawn_day")}
     return [bare(v) for v in value] if isinstance(value, list) else value
 
 
