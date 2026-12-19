@@ -86,6 +86,6 @@ below are verbatim excerpts). Status: `open` → `built` (commit) → `passed` (
 | S1-W8 | merged | 34ebfab → 34b9037 | Reviewer PASS: 9,992-entry import 2.59 s |
 | S1-W6 | merged | ba21596 → 493a7ce | Reviewer PASS: export 0.34 s, import 2.59 s, kill→healthy 4.09 s |
 | S1-W5 | merged | 23781d4 → see merge | Reviewer PASS: unseen seeds 201–205 mean score default 54.2, small 33.6; audit clean; plan 0.235 s worst |
-| Stage | awaiting STAGE PASS | | |
+| Stage | **STAGE PASS** (Reviewer) | main 84bbe25 | isolated factory_check claimed stage 1, 8/8 (checks/20261219-164657-reviewer-s1-gate-84bbe25-s1-isolated); clean RUN.md build healthy < 0.5 s; contract 347 + 2 restart-skipped (349/349 with restart on identical code); spec walk R1–R37 no findings |
 
 Known, not blocking: journal `_load` accepts a newline-terminated line that is corrupt mid-way and would fail at start-up instead of being cut off (needs a tear inside an fsynced line).
