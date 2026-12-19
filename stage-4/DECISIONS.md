@@ -329,3 +329,14 @@ filtering is `from ≤ known`. Builder B's records and weights and Optimizer's r
 ## D42 Failed upgrades
 The service does nothing special: a deployment runs what its scans say. The planner may plan
 the same upgrade again on a later day.
+
+## D43 Floors after importing a stage-3 document (Builder A reading, S4-W3)
+After importing a document exported by the stage-3 service, the floors are those stage 4
+names: a scan dated before the document's highest day is `409 stale_time`, and `known` below
+it is 422. `as_of` alone has no floor for such a document: it carries its history, which the
+stage-3 service already answered for those days. Documents from stage 1 or 2 keep D29's `as_of`
+floor.
+**Why.** Stage 4: "a scan dated before the highest `day` the document records is
+`409 stale_time`, and `known` must also be at least that day" — it names exactly these two;
+an `as_of` floor would make the `known` clause redundant (`known ≥ as_of`). Stage 3's `as_of`
+floor was stated for "a document exported by the stage-2 service".
