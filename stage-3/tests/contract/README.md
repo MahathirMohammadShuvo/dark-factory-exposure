@@ -1,4 +1,6 @@
-# Stage-2 contract suite (Reviewer)
+# Stage-3 contract suite (Reviewer)
+
+Carried from stages 1 and 2 and extended for stage 3.
 
 Carried from stage 1 (S1-W3) and extended for stage 2.
 
@@ -41,3 +43,10 @@ from the stage-2 spec only; the checks below use it as their oracle.
 python -m pytest stage-2/tests/contract -p no:cacheprovider -q --base-url http://127.0.0.1:18080 \
   --stage1-url http://127.0.0.1:18081
 ```
+
+## Stage 3 additions
+
+| File | Covers |
+|---|---|
+| `test_s3.py` | `requires` validation and records (D24), `via` (chains, diamonds, cycles, ecosystems, recomputation without reopening), rule 3 with requirements and the new rule 4 (the spec's api/worker/libz example at 2, 3 and 4 slots; brute-force search for any allowed closing set per deployment), `as_of` validation and semantics, and a model-checked random month whose every past day is read back with `as_of` (exposures, summary, deployment records, filters, team view) |
+| `test_s3_import.py` | a stage-2 export imports, every recorded response (including a stage-2 refusal of a stage-3 body) repeats byte for byte, `as_of` below the document's highest day is 422 and the floor survives a re-export (needs `--stage2-url`) |
