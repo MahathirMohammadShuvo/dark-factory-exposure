@@ -62,9 +62,14 @@ rule. Decisions D1–D13 carry over; stage-2 decisions start at D14 in `DECISION
 
 | Item | Status | Commit → merge | Evidence |
 |---|---|---|---|
-| S2-W1 | assigned | | |
-| S2-W2 | assigned | | |
-| S2-W3 | assigned (after W1) | | |
-| S2-W4 | assigned | | |
-| S2-W5 | assigned | | |
-| S2-W6 | assigned | | |
+| S2-W1 | merged | da16962 → 411d477 | Reviewer PASS: 0 disagreements vs independent oracle (120k strings, 240k pairs) |
+| S2-W2 | merged | 649ec5a (via c569f15) → 068bc10 | Reviewer PASS: contract 522/524 (2 by design) with W5a |
+| S2-W3 | merged | bb3d66b → 6581bf7 | Reviewer PASS: 8 Chromium dashboard checks, 0 foreign requests |
+| S2-W4 | merged, provisional | 2740e24 → 64217c7 | Builder A: contract 522/2 with stage-1 import, isolated check claimed 2; Reviewer code read PASS; Reviewer run evidence pending (trial-merge tooling fault) |
+| S2-W5a | merged | c569f15 → 068bc10 | Reviewer PASS: slot rules code read, model-checked months |
+| S2-W5b | merged | 8909859/fbc3b41 → 23d63a4 | Reviewer PASS: untuned seeds default 61.9, small 37.6, largest 69.6; audit clean |
+| S2-W5c | closed, no change | | gains flattened (Optimizer) |
+| S2-W6 | merged | c31a8de → c8ddefa; f1a5c66 → a026721 | contract + browser suite, 525 checks |
+| S2-W7 | merged | d2cb828 → 7bdf359; 6dbefd8 → ab9c1fd | 15 gap requirements tested, all pass |
+| S2-W8 | in review | 755092c | Builder A: 14,945 writes p99.9 85 ms, max 143 ms |
+| Stage | awaiting STAGE PASS | | |
