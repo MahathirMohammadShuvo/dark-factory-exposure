@@ -268,3 +268,41 @@ def test_S2_R8_a_plan_stays_fast_when_releases_and_advisories_pile_on_a_few_pack
     started = time.perf_counter()
     plan(fleet, 0, 1000)
     assert time.perf_counter() - started < 0.7
+
+
+def test_S2_R13_one_slot_goes_where_it_closes_the_most_across_deployments():
+    service = Service(("d1", "t1", 5, [0]), ("d2", "t1", 3, [0]), ("d3", "t1", 3, [0]))
+    for ecosystem in ("plain", "wren"):
+        for version in ("1.0.0", "2.0.0"):
+            release(service, ecosystem, "libz", version)
+        advise(service, ecosystem, ecosystem, "libz", [(None, "2.0.0")], severity=50)
+    scan(service, "d1", ("plain", "libz", "1.0.0"))
+    scan(service, "d2", ("wren", "libz", "1.0.0"))
+    scan(service, "d3", ("wren", "libz", "1.0.0"))
+    # d1 is the most critical, but the wren release closes more for the same one slot.
+    assert [u["deployment_id"] for u in upgrades_of(service, 0, 1)] == ["d2", "d3"]
+
+
+def test_S2_R13_a_deployment_with_nothing_to_close_rides_on_a_release_already_paid_for():
+    service = one_package("wren")
+    scan(service, "d3", ("wren", "libz", "1.0.0"))
+    release(service, "wren", "libz", "3.0.0")
+    advise(service, "old", "wren", "libz", [("2.0.0", "3.0.0")], severity=10)
+    scan(service, "d3", ("wren", "libz", "2.0.0"))
+    upgrades = upgrades_of(service, 0, 1)
+    assert [(u["deployment_id"], u["version"]) for u in upgrades] == [
+        ("d1", "3.0.0"), ("d2", "3.0.0"), ("d3", "3.0.0")]
+
+
+def test_S2_R13_no_free_ride_onto_a_release_that_opens_more_than_it_closes():
+    service = Service(("d1", "t1", 3, [0]), ("d2", "t1", 3, [0]))
+    for version in ("1.0.0", "1.5.0", "2.0.0"):
+        release(service, "wren", "libz", version)
+    advise(service, "small", "wren", "libz", [(None, "1.5.0")], severity=5)
+    advise(service, "wide", "wren", "libz", [(None, "1.5.0")], severity=40)
+    advise(service, "new", "wren", "libz", [("2.0.0", None)], severity=99)
+    scan(service, "d1", ("wren", "libz", "1.0.0"))
+    scan(service, "d2", ("wren", "libz", "1.5.0"))
+    # 2.0.0 carries an advisory of its own: d1 takes the clean 1.5.0 and d2 stays where it is.
+    assert [(u["deployment_id"], u["version"]) for u in upgrades_of(service, 0, 5)] == [
+        ("d1", "1.5.0")]
