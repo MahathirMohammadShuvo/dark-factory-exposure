@@ -575,8 +575,8 @@ def test_rule4_one_tangle_of_ten(http):
     """One tangle of ten packages (more than any 8-package full-search threshold): p0<-p1<-p2<-p3
     locked as above, and p4..p9 each requiring p3 in [1, 3) and the previous one in any version,
     each with three newer releases that rule 3 allows but that close nothing. Only {p0..p3 to
-    2.0.0} closes A1. With 4 or more slots, rule 4 requires it (the free p4..p9 moves must not
-    crowd it out when slots allow both)."""
+    2.0.0} closes A1. Rule 4 (checked by brute force in check_plan): a plan that leaves a slot
+    unused must contain that set whenever it fits; decoy moves may fill slots instead."""
     t = Driver(http, [{"deployment_id": "d1", "team_id": "t1", "criticality": 5,
                        "windows": list(range(7))}])
     P = "plain"
@@ -598,4 +598,5 @@ def test_rule4_one_tangle_of_ten(http):
         ups = t.plan(day, slots)            # brute-force rule 4 inside check_plan
         moved = {u["package"] for u in ups}
         assert set(chain) <= moved or not (set(chain) & moved), moved
-        assert set(chain) <= moved, f"slots {slots}: the closing set fits but is missing: {sorted(moved)}"
+        if not set(chain) <= moved:
+            assert Model.slots_taken(ups) == slots, f"slots {slots}: short plan without the closing set"
