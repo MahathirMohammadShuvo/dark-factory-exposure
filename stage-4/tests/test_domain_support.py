@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from exposure.core import ApiError
 from exposure.domain import Fleet
 from exposure.routes import ROUTES
+from exposure.routes_extra import ROUTES as EXTRA_ROUTES
 
 FEED, SCANNER, OPS = "feed-token", "scanner-token", "ops-token"
 
@@ -27,7 +28,7 @@ def reset_body(*deployments, teams=("t1", "t2")) -> dict:
 
 
 def match(method: str, path: str):
-    for route in ROUTES:
+    for route in (*ROUTES, *EXTRA_ROUTES):
         pattern = re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", route.pattern)
         found = re.fullmatch(pattern, path)
         if route.method == method and found:
@@ -50,9 +51,10 @@ class Service:
             if caller.role not in route.roles:
                 raise ApiError(403, "forbidden")
             route.check_path(self.fleet, caller, params)
-            args = route.parse(body, parse_qs(parts.query, keep_blank_values=True))
+            args = route.read(self.fleet, params, body,
+                              parse_qs(parts.query, keep_blank_values=True))
             day = args.get("day")
-            if day is not None and day < self.fleet.max_day:
+            if day is not None and day < route.oldest_day(self.fleet):
                 raise ApiError(409, "stale_time")
             status, answer = route.handle(self.fleet, caller, params, args)
         except ApiError as error:
