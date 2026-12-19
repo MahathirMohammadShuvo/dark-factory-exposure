@@ -175,3 +175,11 @@ whose `deployment_id` does not match the id pattern is 422, a well-formed unknow
 of the four ecosystems; "Without it, the package is in `plain`" covers only an absent field;
 §3 id pattern at the body step, D18 for the 404. The dashboard omits `ecosystem` when its
 select is on "every ecosystem".
+
+## D22 An identical repeat is answered before the path and body checks (Builder A, S2-W4)
+After the token and role checks, a request whose (caller, key, path, body) match a recorded
+response gets that response, before the path and body steps run again. Within one stage this
+gives the same answer D4 gave (the same path and body fail or pass the same way); across an
+import from stage 1 it keeps a stage-1 refusal from being reworded by stage-2 rules.
+**Why.** "A response completed before the export is repeated exactly as it was"; §12 "returns
+the first response again, status and body".
