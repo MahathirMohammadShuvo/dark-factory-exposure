@@ -72,4 +72,5 @@ rule. Decisions D1–D13 carry over; stage-2 decisions start at D14 in `DECISION
 | S2-W6 | merged | c31a8de → c8ddefa; f1a5c66 → a026721 | contract + browser suite, 525 checks |
 | S2-W7 | merged | d2cb828 → 7bdf359; 6dbefd8 → ab9c1fd | 15 gap requirements tested, all pass |
 | S2-W8 | merged | 755092c → see merge | Reviewer PASS: contract 523/2; kill probe 3,398 writes 0 lost; untuned seeds 204–206 slowest 63/157/94 ms, scores 54.1/60.5/64.1 |
-| Stage | awaiting STAGE PASS | | |
+| S2-W9 | merged | c964cf9 | Reviewer PASS: RUN.md followed in clean build; state kept across kill/start and new container |
+| Stage | **STAGE PASS** (Reviewer) | main 5ccac00 (+ S2-W9 RUN.md) | isolated factory_check: stage 1 8/8, stage 2 12/12, claimed stage 2 (checks/20261219-192308-reviewer-s2-gate-5ccac00-s2-isolated); contract 521 + 4 skipped (2 by design, 2 restart passed separately); dashboard by hand at 1366/375 px; spec walk R1–R23 |
