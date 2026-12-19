@@ -167,3 +167,11 @@ A stage-1 export imports as is: its packages are `plain`, and its recorded respo
 no `ecosystem` fields) are repeated byte for byte. A stage-2 export keeps the request-log format
 so the next stage can import it too. **Why.** "A response completed before the export is
 repeated exactly as it was."
+
+## D21 Empty or null ecosystems; malformed ids in a freeze (Builder B readings)
+`GET /exposures?ecosystem=` (empty) is 422, and so is `"ecosystem": null` in a body; a freeze
+whose `deployment_id` does not match the id pattern is 422, a well-formed unknown one 404.
+**Why.** "Any other value is `422 validation_failed`" — the empty string and null are not one
+of the four ecosystems; "Without it, the package is in `plain`" covers only an absent field;
+§3 id pattern at the body step, D18 for the 404. The dashboard omits `ecosystem` when its
+select is on "every ecosystem".
