@@ -1,20 +1,21 @@
-# Exposure, stage 2: ecosystems and the dashboard
+# Exposure, stage 2
+
+Ecosystems, yanks, freezes and the operations dashboard.
 
 Build and start the service on port 8080 (run in this folder; needs only Docker):
 
 ```sh
-docker build -t exposure-stage-2 . && docker run --rm -e PORT=8080 -p 8080:8080 exposure-stage-2
+docker build -t exposure-stage-2 . && docker run -e PORT=8080 -p 8080:8080 -v exposure-stage-2-data:/data exposure-stage-2
 ```
 
 `GET http://localhost:8080/health` answers `200` when it is ready.
 
-- The operations dashboard is at `http://localhost:8080/dashboard`. The page needs no token;
-  enter the ops token in it to read the fleet.
-- A stage-1 service's state is taken over by sending its `GET /_test/export` document to this
-  service's `POST /_test/import`. Its packages are then in the `plain` ecosystem.
+- Dashboard: open `http://localhost:8080/dashboard` in a browser and paste the ops token.
+- Stage-1 import: send a stage-1 service's `GET /_test/export` document to `POST /_test/import`.
 - `PORT` is the port the service listens on, on all interfaces.
-- State is kept in `$DATA_DIR` (default `/data`). It survives a restart of the container,
-  including a kill; a new container starts empty.
+- State is kept in `$DATA_DIR` (default `/data`), here the volume `exposure-stage-2-data`. It
+  survives a restart of the container, including a kill, and a new container on the same
+  volume. To start empty, remove the volume (`docker volume rm exposure-stage-2-data`).
 - Nothing is fetched at run time: the service uses only the Python standard library, and the
   dashboard loads nothing from any other host.
 
