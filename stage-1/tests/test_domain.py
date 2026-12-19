@@ -496,3 +496,14 @@ def test_S1_R1_only_a_scan_changes_what_a_deployment_runs():
     service.advise("A2")
     assert service.ok(OPS, "GET", "/deployments/d1")["deployment"]["packages"] == [
         {"package": "libz", "version": "1.0.0"}]
+
+
+def test_S1_R36_a_replayed_plan_is_restored_not_decided_again():
+    service = with_libz(Service())
+    [route] = [r for r in ROUTES if r.pattern == "/plans"]
+    given = {"deployment_id": "d1", "package": "libz", "version": "9.9.9"}
+    args = route.parse({"day": 0, "slots": 1}, {})
+    args["replay"] = {"plan": {"day": 0, "slots": 1, "upgrades": [given]}}
+    status, answer = route.handle(service.fleet, Caller("ops"), {}, args)
+    assert (status, answer["plan"]["upgrades"]) == (201, [given])
+    assert service.fleet.plans == {0: [given]}

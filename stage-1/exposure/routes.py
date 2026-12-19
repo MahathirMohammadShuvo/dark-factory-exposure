@@ -235,7 +235,10 @@ def make_plan(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[i
     day, slots = args["day"], args["slots"]
     if day in fleet.plans:
         raise ApiError(409, "already_planned", f"day {day} already has a plan")
-    upgrades = planner.plan(fleet, day, slots)
+    if "replay" in args:  # a restart or an import: restore the plan already given (D8)
+        upgrades = [dict(upgrade) for upgrade in args["replay"]["plan"]["upgrades"]]
+    else:
+        upgrades = planner.plan(fleet, day, slots)
     fleet.plans[day] = upgrades
     return 201, {"plan": {"day": day, "slots": slots,
                           "upgrades": [dict(upgrade) for upgrade in upgrades]}}
