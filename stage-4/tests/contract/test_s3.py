@@ -73,7 +73,7 @@ class Model:
                         "via": self.via(d, ad["eco"], ad["package"]),
                         "opened_day": opened, "fix_by": fb,
                         "exploited": ad["exploited"] is not None and ad["exploited"] <= self.day,
-                        "overdue": self.day > fb})
+                        "overdue": self.day > fb, "accepted_until": None})
         return out
 
     def summary(self):
