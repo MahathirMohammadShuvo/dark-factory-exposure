@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exposure · Operations dashboard</title>
+<link rel="icon" href="data:,">
+<style>
+/*{css}*/
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap">
+    <h1>Exposure</h1>
+    <p>What the fleet is exposed to, and what is due</p>
+  </div>
+</header>
+
+<main class="wrap">
+  <form class="signin panel" id="signin" autocomplete="off">
+    <label for="token">Operations token</label>
+    <div class="signin-row">
+      <input id="token" data-testid="dashboard-token" type="text" spellcheck="false"
+             autocapitalize="off" autocorrect="off" placeholder="Paste the ops token" autofocus>
+      <button type="submit" data-testid="dashboard-open">Open</button>
+    </div>
+  </form>
+
+  <p class="message error" id="error" data-testid="dashboard-error" role="alert" hidden></p>
+  <p class="message problem" id="problem" role="alert" hidden></p>
+  <p class="message loading" id="loading" role="status" hidden>Loading the fleet…</p>
+  <p class="intro" id="intro">Enter the operations token to see the fleet.</p>
+
+  <div id="fleet" hidden>
+    <section class="summary" aria-label="Fleet summary">
+      <div class="card"><span>Day</span><strong data-testid="summary-day"></strong></div>
+      <div class="card"><span>Open exposures</span><strong data-testid="summary-open-exposures"></strong></div>
+      <div class="card warn"><span>Overdue</span><strong data-testid="summary-overdue"></strong></div>
+      <div class="card danger"><span>Exploited, open</span><strong data-testid="summary-exploited-open"></strong></div>
+      <div class="card"><span>Risk</span><strong data-testid="summary-risk"></strong></div>
+    </section>
+
+    <section class="panel" aria-labelledby="list-title">
+      <div class="toolbar">
+        <h2 id="list-title">Open exposures</h2>
+        <label for="ecosystem">Ecosystem</label>
+        <select id="ecosystem" data-testid="exposures-ecosystem">
+          <option value="">Every ecosystem</option>
+          <option value="plain">plain</option>
+          <option value="wren">wren</option>
+          <option value="heron">heron</option>
+          <option value="crane">crane</option>
+        </select>
+        <button type="button" id="refresh" class="secondary" data-testid="dashboard-refresh">Refresh</button>
+      </div>
+
+      <div class="table" role="table" aria-labelledby="list-title">
+        <div class="row head" id="columns" role="row">
+          <span role="columnheader">Deployment</span>
+          <span role="columnheader">Advisory</span>
+          <span role="columnheader">Package</span>
+          <span role="columnheader">Brought in by</span>
+          <span role="columnheader">Version</span>
+          <span role="columnheader">Fix by day</span>
+          <span role="columnheader">State</span>
+        </div>
+        <div class="rows" id="rows" data-testid="exposures" role="rowgroup"></div>
+      </div>
+      <p class="empty" id="empty" hidden></p>
+      <p class="more" id="more" hidden></p>
+    </section>
+  </div>
+</main>
+
+<script>
+/*{js}*/
+</script>
+</body>
+</html>
