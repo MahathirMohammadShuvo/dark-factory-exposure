@@ -4,6 +4,7 @@ Needs Playwright with Chromium; skips without it. `DASHBOARD_SHOTS=<folder>` kee
 screenshots of the states.
 """
 import http.client
+import json
 import os
 import threading
 from urllib.parse import urlsplit
@@ -240,12 +241,72 @@ def test_S2_R22_a_failing_service_is_said_and_not_taken_for_a_wrong_token(page):
     assert shown(page, "summary-day") == "41"
 
 
-@pytest.mark.parametrize("width", [320, 390])
+def test_S3_R4_each_row_says_what_brings_the_exposure_in(page):
+    open_with(page, "ops")
+    cell = lambda n: page.locator(tid(f"exposure-d{n:03}/A1") + " [data-label='Brought in by']")
+    assert cell(1).inner_text() == "api, worker"
+    assert cell(2).inner_text() == "–"          # no top-level package reaches it
+
+
+@pytest.mark.parametrize("width", [320, 390, 800, 1200])
 def test_S2_R22_a_narrow_screen_does_not_scroll_sideways(page, service, width):
     fleet = service[0]._state.fleet
-    fleet.rows[0] = {**fleet.rows[0], "package": "a" * 64, "version": "1.0.0+" + "b" * 58}
+    many = [f"top-level-package-{n:02}-" + "x" * 30 for n in range(12)] + ["y" * 64]
+    fleet.rows[0] = {**fleet.rows[0], "package": "a" * 64, "version": "1.0.0+" + "b" * 58,
+                     "via": many}
     page.set_viewport_size({"width": width, "height": 700})
     open_with(page, "ops")
     assert page.evaluate("document.documentElement.scrollWidth") <= width
     assert page.locator(tid("exposure-d001/A1-state")).is_visible()
+    inside = page.eval_on_selector(tid("exposure-d001/A1"), """row => [...row.children].every(
+        cell => cell.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1)""")
+    assert inside      # no cell spills out of its row
     picture(page, f"5-narrow-{width}")
+
+
+def test_S3_R4_via_is_shown_from_the_real_service(browser, tmp_path):
+    """The api and worker example of the spec: both bring the exposed libz in."""
+    from exposure.domain import Fleet as RealFleet
+    from exposure.routes import ROUTES as REAL_ROUTES
+
+    app = App(REAL_ROUTES, RealFleet.from_reset, Journal(str(tmp_path / "journal")))
+    keys = iter(range(100))
+
+    def send(path, token, body):
+        reply = app.dispatch("POST", path, token and f"Bearer {token}", f"k{next(keys)}",
+                             json.dumps(body).encode())
+        assert reply.status in (200, 201, 204), (path, reply.body)
+
+    send("/_test/reset", None, {
+        "teams": [], "feed_token": "feed", "scanner_token": "scanner", "ops_token": "ops",
+        "deployments": []} | {"teams": [{"team_id": "t1", "token": "t1"}], "deployments": [
+            {"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]}]})
+    below = {"introduced": None, "fixed": "1.1.0"}
+    for package in ("libz", "api", "worker"):
+        requires = [] if package == "libz" else [{"package": "libz", "range": below}]
+        send("/releases", "feed", {"package": package, "version": "1.0.0", "day": 0,
+                                   "requires": requires})
+    send("/advisories", "feed", {"advisory_id": "A1", "package": "libz", "ranges": [below],
+                                 "severity": 75, "likelihood": 1, "day": 0})
+    send("/deployments/d1/scans", "scanner", {"day": 0, "packages": [
+        {"package": p, "version": "1.0.0"} for p in ("libz", "api", "worker")]})
+
+    server = Server(("127.0.0.1", 0), app)
+    thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+    thread.start()
+    context = browser.new_context()
+    try:
+        tab = context.new_page()
+        tab.goto(f"http://127.0.0.1:{server.server_address[1]}/dashboard")
+        open_with(tab, "ops")
+        row = tab.locator(tid("exposure-d1/A1"))
+        assert row.locator("[data-label='Brought in by']").inner_text() == "api, worker"
+        assert shown(tab, "exposure-d1/A1-package") == "plain libz"
+        picture(tab, "6-real-via")
+    finally:
+        context.close()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        app.journal.close()
+
