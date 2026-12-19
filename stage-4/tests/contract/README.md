@@ -1,6 +1,6 @@
-# Stage-3 contract suite (Reviewer)
+# Stage-4 contract suite (Reviewer)
 
-Carried from stages 1 and 2 and extended for stage 3.
+Carried from stages 1-3 and extended for stage 4.
 
 Carried from stage 1 (S1-W3) and extended for stage 2.
 
@@ -50,3 +50,12 @@ python -m pytest stage-2/tests/contract -p no:cacheprovider -q --base-url http:/
 |---|---|
 | `test_s3.py` | `requires` validation and records (D24), `via` (chains, diamonds, cycles, ecosystems, recomputation without reopening), rule 3 with requirements and the new rule 4 (the spec's api/worker/libz example at 2, 3 and 4 slots; brute-force search for any allowed closing set per deployment), `as_of` validation and semantics, and a model-checked random month whose every past day is read back with `as_of` (exposures, summary, deployment records, filters, team view) |
 | `test_s3_import.py` | a stage-2 export imports, every recorded response (including a stage-2 refusal of a stage-3 body) repeats byte for byte, `as_of` below the document's highest day is 422 and the floor survives a re-export (needs `--stage2-url`) |
+
+## Stage 4 additions
+
+| File | Covers |
+|---|---|
+| `test_s4.py` | amendments and withdrawals (records, coverage from their moment, fix_by from the severity on the day read, `409 withdrawn`, every 422, roles, keys, stale), `since` (bounds, `before_publication` after `already_exploited`), late scans (the 14-day window, no rise of the highest day, effect between scans, `last_scan_day`), `known` (validation and hiding later knowledge), acceptances (answer, `accepted_until`, no overdue and zero weight while accepted, errors, rule 4 ignoring accepted), and a bitemporal model month whose every day is read back under several `known` values |
+| `test_s4_import.py` | a stage-3 export imports, responses repeat byte for byte, nothing amended/withdrawn/accepted, scans and `as_of` below the document's highest day refused, the quarter continues with stage-4 requests, floor kept across re-export (needs `--stage3-url`) |
+
+Carried checks updated: exposures carry `accepted_until`, advisories `amended_day` and `withdrawn_day`, and a stale scan is one more than 14 days late.

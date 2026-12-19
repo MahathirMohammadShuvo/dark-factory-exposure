@@ -30,6 +30,8 @@ def pytest_addoption(parser):
                      help="a running stage-1 service, for the stage-1 import checks")
     parser.addoption("--stage2-url", default=None,
                      help="a running stage-2 service, for the stage-2 import checks")
+    parser.addoption("--stage3-url", default=None,
+                     help="a running stage-3 service, for the stage-3 import checks")
 
 
 @pytest.fixture(scope="session")
