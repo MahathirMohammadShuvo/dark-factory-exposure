@@ -91,3 +91,21 @@ not call the planner. Every other handler re-applies its request as usual.
 service behaves as the exporting one would have" — a plan already given must stay exactly as it
 was, even if the planner later changes or is slow; replay must also fit "Start to first healthy
 response 60 s" and the 10 s import limit.
+
+## D9 A rescan that stays inside an advisory's ranges keeps the exposure (Reviewer reading a)
+**Decision.** If a scan changes the version of a package but the new version is still inside a
+range of the advisory (the same or another range), the exposure stays open: same `opened_day`,
+same `fix_by`; its `version` shows the new version.
+**Why.** "It opens on the day rule 2 starts to hold … and closes on the day it stops holding" —
+rule 2 never stopped holding; "`version` is the version the deployment runs"; rule 5.
+
+## D10 An edited export document is foreign (Reviewer reading b)
+**Decision.** Any document whose digest does not match its content, or whose format/version is
+not ours, is 422 and changes nothing.
+**Why.** "An import of a document the service did not produce is `422 validation_failed` and
+changes nothing."
+
+## D11 Numbers must be JSON integers (Reviewer reading c)
+**Decision.** Where an integer is expected, `true`/`false`, fractions and `3.0` are a wrong type
+(422).
+**Why.** "a wrong type or a value out of range is `422 validation_failed`"; "Days are integers".
