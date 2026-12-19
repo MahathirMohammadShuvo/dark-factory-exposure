@@ -4,6 +4,7 @@ import itertools
 import random
 import time
 
+from exposure.bundles import SEARCHED_IN_FULL
 from exposure.domain import Fleet, Requirement, Version
 from exposure.planner import plan
 from exposure.versions import order
@@ -456,3 +457,34 @@ def test_S3_R6_a_full_fleet_with_requirements_is_planned_in_time():
     started = time.perf_counter()
     plan(fleet, 0, 1000)
     assert time.perf_counter() - started < 4  # a guard against blow-ups; see the container figures
+
+
+def _tangle(size: int, satisfiable: bool) -> Service:
+    """One deployment of `size` wren packages tied in a chain: `p0` requires nothing and each
+    `p<n>` requires `p<n-1>` at exactly its own generation, so the exposed `p0` can only move
+    when all of them do. Without `satisfiable`, the last one has no release that follows."""
+    service = Service(("d1", "t1", 3, EVERY_DAY))
+    names = [f"p{n}" for n in range(size)]
+    for number, name in enumerate(names):
+        for generation in range(1, 4):
+            if not satisfiable and number == size - 1 and generation > 1:
+                continue
+            wanted = () if not number else (
+                (names[number - 1], f"{generation}.0.0", f"{generation}.5.0"),)
+            needing(service, "wren", name, f"{generation}.0.0", *wanted)
+    advise(service, "A1", "wren", "p0", [(None, "2.0.0")])
+    scan(service, "d1", *[("wren", name, "1.0.0") for name in names])
+    return service
+
+
+def test_S3_R6_D32_a_tangle_of_the_largest_size_searched_in_full_is_answered_exactly():
+    size = SEARCHED_IN_FULL
+    upgrades = upgrades_of(_tangle(size, satisfiable=True), 0, size)
+    assert sorted(u["package"] for u in upgrades) == sorted(f"p{n}" for n in range(size))
+    assert upgrades_of(_tangle(size, satisfiable=True), 0, size - 1) == []
+    assert upgrades_of(_tangle(size, satisfiable=False), 0, size) == []
+
+
+def test_S3_R6_D32_a_tangle_beyond_it_is_still_answered_when_it_fits_the_budget():
+    size = 3 * SEARCHED_IN_FULL
+    assert len(upgrades_of(_tangle(size, satisfiable=True), 0, size)) == size

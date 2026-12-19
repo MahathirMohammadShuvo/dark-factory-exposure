@@ -46,6 +46,9 @@ MOST_KNOWN = 4      # sets remembered for a release, to try on other deployments
 MOST_REFUSED = 4    # releases that no set can reach before an exposed package is left alone
 ALLOWANCE = 1500    # sets the ranking's searches look at between them
 TOGETHER_ALLOWANCE = 3000  # and the joint searches before the exhaustive ones of rule 4
+# D32: what the exhaustive searches of tangles larger than `bundles.SEARCHED_IN_FULL` packages
+# may look at between them in one plan. Smaller ones are never cut short.
+LARGE_TANGLE_ALLOWANCE = 30000
 OWN_SLOT = "plain"  # the ecosystem whose upgrades never share a slot
 
 
@@ -110,6 +113,7 @@ class Planner:
         self.margin = self._margin()
         self.used = 0
         self.allowance = [ALLOWANCE]
+        self.large = [LARGE_TANGLE_ALLOWANCE]
         self.found: dict = {}        # searches already made, shared between deployments
         self.answers: dict = {}      # (package, release) -> sets found that hold it
         self.paid: set = set()       # (package, release index) of shared upgrades
@@ -428,7 +432,7 @@ class Planner:
                             continue
                         else:
                             bundle = site.solve({name: index}, have, self.slots - self.used,
-                                                self.price, paid=self.paid_of, exact=True)
+                                                self.price, self.large, self.paid_of, True)
                         if bundle is not None:
                             self.take(deployment_id, bundle)
                             added = True

@@ -17,6 +17,10 @@ from itertools import accumulate
 from operator import xor
 
 MOST_STEPS = 200        # sets looked at in one search before it settles for the best found
+# D32: a deployment on which at most this many packages are tied to one another by
+# requirements is searched to the end, whatever it takes. Only searches of larger tangles draw
+# on a budget of work, so that a plan still answers in time.
+SEARCHED_IN_FULL = 8
 
 
 class Package:
@@ -212,7 +216,8 @@ class Site:
 
         With `exact`, the search is exhaustive and answers with the first set it meets: only
         sets that cost more than `budget` are cut, so None means that nothing fits (rule 4).
-        Otherwise it looks for the cheapest and gives up after a while, `allowance` holding the
+        The one exception is a tangle of more than `SEARCHED_IN_FULL` packages, whose search
+        draws on `allowance` and stops when that is spent (D32). Otherwise it looks for the cheapest and gives up after a while, `allowance` holding the
         number of sets that such searches may still look at between them."""
         if any(name in fixed for name in asked):
             return None
@@ -229,7 +234,10 @@ class Site:
             if refusal in catalog.refused:
                 return None
         best, limit, steps, seen, priced_out = None, budget + 1, 0, set(), False
-        if exact:
+        capped = exact and allowance is not None and len(around) > SEARCHED_IN_FULL
+        if capped:
+            most = allowance[0]
+        elif exact:
             most = float("inf")
         else:
             most = MOST_STEPS if allowance is None else min(MOST_STEPS, allowance[0])
@@ -273,8 +281,10 @@ class Site:
             # pushed in reverse, so that the newest is tried first
             for name, index in reversed(fewest):
                 stack.append(({**moved, name: index}, cost + price(name, index)))
+        if capped:
+            allowance[0] -= steps
         if exact:
-            if best is None and not priced_out:
+            if best is None and not priced_out and not stack:
                 catalog.refused.add(refusal)
         elif allowance is not None:
             allowance[0] -= steps
