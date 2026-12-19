@@ -17,7 +17,8 @@ import threading
 import zlib
 
 FORMAT = "exposure-journal"
-VERSION = 2                    # stages 1 and 2 wrote version 1: the same lines, no floor
+# Stages 1 and 2 wrote version 1 (no history), stage 3 version 2; the lines are the same.
+VERSION = 3
 # The longest a response waits for the disk. A written line already survives a kill of the
 # container (the operating system holds it); the fsync guards against losing the machine,
 # and a disk that stalls for hundreds of milliseconds must not take a request past its 1 s.

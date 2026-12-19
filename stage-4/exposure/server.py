@@ -32,6 +32,7 @@ from .core import ApiError, Caller
 from .journal import VERSION, Journal, decode, encode, export_document, read_document
 
 SUCCESS = (200, 201)
+FLOORS = ("floor", "import_floor")   # journal entries an import of an earlier stage adds
 KEY_LIMIT = 200                      # spec §12
 BODY_LIMIT = 512 * 1024 * 1024       # an import document is the largest body
 _INVALID = object()                  # a body that is not JSON
@@ -310,10 +311,7 @@ class App:
             try:
                 lines, version = read_document(document)
                 state = self._replay(lines)
-                if version < VERSION and state.fleet is not None:
-                    # An earlier stage kept no history: the past begins where it stopped.
-                    lines = lines + [encode({"kind": "floor", "day": state.fleet.max_day})]
-                    self._set_floor(state, state.fleet.max_day)
+                lines = lines + self._floors(state, version)
             except Exception as error:      # anything wrong means it is not our document
                 raise _invalid("not an export of this service") from error
             self.journal.replace(lines)
@@ -332,8 +330,8 @@ class App:
                     state = State(self._from_reset(json.loads(texts[0])))
                 elif header["kind"] == "request":
                     self._replay_request(state, header, *texts)
-                elif header["kind"] == "floor":
-                    self._set_floor(state, header["day"])
+                elif header["kind"] in FLOORS:
+                    self._set_floor(state, header["kind"], header["day"])
                 else:
                     raise ValueError("unknown entry")
             return state
@@ -344,10 +342,27 @@ class App:
                 gc.freeze()
                 gc.enable()
 
+    def _floors(self, state: State, version: int) -> list[str]:
+        """What importing a document of an earlier stage closes off, set on `state` and
+        returned as journal lines, so that it holds after a restart and in our own export.
+
+        The highest day the document records becomes the earliest day a late scan or `known`
+        may name (stage 4). Stages 1 and 2 kept no history either, so for them it is also the
+        earliest `as_of` (D29)."""
+        if version >= VERSION or state.fleet is None:
+            return []
+        day = state.fleet.max_day
+        kinds = ["import_floor"] + (["floor"] if version == 1 else [])
+        for kind in kinds:
+            self._set_floor(state, kind, day)
+        return [encode({"kind": kind, "day": day}) for kind in kinds]
+
     @staticmethod
-    def _set_floor(state: State, day: int) -> None:
-        """`as_of` may not ask for a day before this one (D29)."""
-        state.fleet.history.floor = day
+    def _set_floor(state: State, kind: str, day: int) -> None:
+        if kind == "floor":
+            state.fleet.history.floor = day
+        else:
+            state.fleet.import_floor = day
 
     def _replay_request(self, state: State, header: dict, body: str, response: str) -> None:
         caller = Caller(header["role"], header["team_id"])

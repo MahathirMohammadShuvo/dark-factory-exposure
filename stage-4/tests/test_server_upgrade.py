@@ -238,3 +238,75 @@ def test_S3_R10_a_stage_2_export_goes_on_with_its_history_from_there(tmp_path):
                 assert new.call("POST", "/_test/import", json.loads(again))[0] == 204
     finally:
         new.stop()
+
+
+# ---- from stage 3 (S4-R13) ----------------------------------------------------------------
+
+STAGE_3 = HERE.parent / "stage-3"
+
+
+def app_release(version, day, below):
+    return {"package": "app", "version": version, "day": day, "requires": [
+        {"package": "libz", "range": {"introduced": None, "fixed": below}}]}
+
+
+STAGE_3_QUARTER = [
+    ("feed", "/releases", libz("1.0.0", day=0), "l1"),
+    ("feed", "/releases", libz("1.2.0", day=0), "l2"),
+    ("feed", "/releases", app_release("1.0.0", 0, "2.0.0"), "p1"),
+    ("feed", "/advisories", {"advisory_id": "A1", "package": "libz",
+                             "ranges": [{"introduced": None, "fixed": "1.2.0"}],
+                             "severity": 90, "likelihood": 10, "day": 3}, "a1"),
+    ("scanner", "/deployments/d1/scans",
+     {"day": 4, "packages": [libz("1.0.0"), {"package": "app", "version": "1.0.0"}]}, "s1"),
+    ("scanner", "/deployments/d2/scans", {"day": 6, "packages": [libz("1.0.0")]}, "s2"),
+    ("ops", "/plans", {"day": 7, "slots": 1}, "plan"),
+    ("feed", "/advisories/A1/exploited", {"day": 8}, "x1"),
+    ("feed", "/releases", libz("1.0.0", day=40), "refused"),                       # 409
+]
+
+
+def test_S4_R13_a_stage_3_export_goes_on_with_its_past_and_its_floors(tmp_path):
+    if not (STAGE_3 / "exposure").is_dir():
+        pytest.skip("no stage-3 folder beside this one")
+    old = Service(STAGE_3, tmp_path / "stage3")
+    try:
+        assert old.call("POST", "/_test/reset", RESET)[0] == 204
+        answers = [old.post(*request) for request in STAGE_3_QUARTER]
+        assert [status for status, _ in answers] \
+            == [201, 201, 201, 201, 200, 200, 201, 200, 409]
+        past = {day: old.read(f"/exposures?as_of={day}") for day in range(9)}
+        summary = old.read("/summary")
+        status, document = old.call("GET", "/_test/export")
+        assert status == 200
+    finally:
+        old.stop()
+
+    def refused(service, method, path, body=None, key=None, token="ops-token"):
+        status, raw = service.call(method, path, body, token, key)
+        return status, json.loads(raw)["error"]["code"]
+
+    data = tmp_path / "stage4"
+    new = Service(HERE, data)
+    try:
+        assert new.call("POST", "/_test/import", json.loads(document))[0] == 204
+        for turn in ("imported", "restarted", "moved again"):
+            assert [new.post(*request) for request in STAGE_3_QUARTER] == answers, turn
+            assert new.read("/summary") == summary, turn
+            for day, before in past.items():        # the past it brought stays readable
+                assert bare(new.read(f"/exposures?as_of={day}")) == bare(before), (turn, day)
+            assert new.read("/summary?as_of=8&known=8") == summary, turn
+            assert refused(new, "GET", "/summary?as_of=4&known=7") \
+                == (422, "validation_failed"), turn
+            assert refused(new, "POST", "/deployments/d1/scans",
+                           {"day": 7, "packages": []}, f"late-{turn}", "scanner-token") \
+                == (409, "stale_time"), turn
+            if turn == "imported":
+                new.stop()
+                new = Service(HERE, data)
+            elif turn == "restarted":
+                status, again = new.call("GET", "/_test/export")
+                assert new.call("POST", "/_test/import", json.loads(again))[0] == 204
+    finally:
+        new.stop()
+
