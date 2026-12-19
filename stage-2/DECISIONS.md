@@ -122,3 +122,48 @@ single value "named for it".
 step); a well-formed `team_id` with no such team is 404 (state step).
 **Why.** §4 order: "the body … then the state the request needs"; §3 names the id pattern;
 §5 "An unknown team is `404 not_found`".
+
+---
+
+# Stage 2 — decisions (D1–D13 above carry over)
+
+## D14 Version interface (S2-W1 → S2-W2, S2-W5)
+`exposure/versions.py` exports `ECOSYSTEMS = ("plain", "wren", "heron", "crane")` and
+`order(ecosystem, text) -> tuple`: a key that sorts in the ecosystem's order (equal keys = the
+same version), raising `ApiError(422, "validation_failed")` for a non-string, text longer than
+64 characters, or text that is not a version of that ecosystem. Everything that compares,
+matches or ranges versions goes through `order`. Implemented from the spec text only; the kit's
+simulator is a measuring tool, not a source.
+
+## D15 A release that is the same version as an existing one is already released
+**Why.** "every rule about a released version means the same version, not the same text" —
+`heron libz 2.0.0` after `2.0` is `409 already_released`. A scan, a yank or an upgrade that
+names a released version in other text matches that release.
+
+## D16 Records keep the text they were given
+Releases keep the released text, ranges the published text, a deployment's packages and an
+exposure's `version` the latest scan's text, an upgrade and a yank answer the release's text.
+Every stage-2 record carries `ecosystem`, also for `plain`. **Why.** "Records keep a version as
+the request that gave it wrote it"; "Every record that names a package carries its ecosystem".
+
+## D17 Range bounds
+A range whose `introduced` is not older than its `fixed` (including the same version written
+differently) is 422. **Why.** §3 "When both are versions, `introduced` is older than `fixed`",
+compared in the advisory's ecosystem.
+
+## D18 Freeze checks
+`from`, `until` and `day` are integers ≥ 0; `from < day` or `until < from` is 422 (body step).
+The `deployment_id` is in the body, not the path, so an unknown one — or another team's, to a
+team — is `404 not_found` at the state step, after the key and `stale_time` checks.
+**Why.** §4 order lists "the ids in the path" before the body; this id is not in the path.
+
+## D19 Scans list a package once per ecosystem
+The same ecosystem and name twice in one scan is 422; the same name in two ecosystems is two
+packages. **Why.** "A package is its ecosystem and its name together"; §8 "A package listed
+twice is `422`".
+
+## D20 Stage-1 documents import unchanged
+A stage-1 export imports as is: its packages are `plain`, and its recorded responses (which have
+no `ecosystem` fields) are repeated byte for byte. A stage-2 export keeps the request-log format
+so the next stage can import it too. **Why.** "A response completed before the export is
+repeated exactly as it was."
