@@ -56,6 +56,7 @@ from time import perf_counter
 
 from .bundles import SEARCHED_IN_FULL, Package, Site
 from .domain import EXPLOITED_FACTOR, OVERDUE_FACTOR, Fleet
+from .versions import order
 
 LOOK_DAYS = 14      # days an exposure's weight is averaged over
 WAIT_WEIGHT = 2     # what each further day of waiting for a window is worth
@@ -73,6 +74,8 @@ RULE_4_UNTIL = 0.22     # and when rule 4 stops searching large tangles (D32)
 HARD_STOP = 0.45        # and when the plan stops adding upgrades altogether (D33)
 MOST_RECALLED = 8       # sets remembered for a release, to try on other deployments
 TRIED_WHEN_LATE = 2     # releases of a package tried against found sets once the time is up
+TRUST_DAYS = 4          # how far back a team's last plan is looked for
+TRUSTED = 100           # a team's chance of carrying an upgrade out is held in hundredths
 OWN_SLOT = "plain"  # the ecosystem whose upgrades never share a slot
 _cut_short = itertools.count(1)     # plans that a time limit has cut, since the start
 
@@ -117,6 +120,29 @@ def _taken(upgrades: list[dict]) -> int:
     return len(shared) + sum(u["ecosystem"] == OWN_SLOT for u in upgrades)
 
 
+def _trust(fleet: Fleet, day: int) -> dict:
+    """team_id -> how likely, in hundredths, the team is to carry out an upgrade: the share of
+    the latest plan's upgrades of its deployments that the scans now show (stage 4, "Upgrades
+    that fail"). Counted with two successes to start from, so that a single failure, or a change
+    reported late, says little; a team with no plan in `TRUST_DAYS` days is trusted again."""
+    found: dict = {}
+    for past in range(day - 1, day - 1 - TRUST_DAYS, -1):
+        tally: dict = {}
+        for upgrade in fleet.plans.get(past, ()):
+            deployment = fleet.deployments[upgrade["deployment_id"]]
+            team = deployment.team_id
+            if team in found:
+                continue
+            running = deployment.packages.get((upgrade["ecosystem"], upgrade["package"]))
+            count = tally.setdefault(team, [0, 0])
+            count[1] += 1
+            count[0] += (running is not None and
+                         running.key >= order(upgrade["ecosystem"], upgrade["version"]))
+        for team, (done, planned) in tally.items():
+            found[team] = TRUSTED * (done + 2) // (planned + 2)
+    return found
+
+
 def _wait(deployment, day: int) -> int:
     """Days until a plan may upgrade the deployment again."""
     return next((gap for gap in range(1, LONGEST_WAIT)
@@ -136,6 +162,7 @@ class Planner:
                 EXPLOITED_FACTOR
                 if advisory.exploited_day is not None and advisory.exploited_day <= day else 1)
             for advisory_id, advisory in fleet.advisories.items()}
+        self.trust = _trust(fleet, day)
         self.weights = self._weights()
         self.margin = self._margin()
         self.used = 0
@@ -151,11 +178,14 @@ class Planner:
         self.cut = False             # whether a time limit left something undone
         self.waits: dict = {}
         self.criticality: dict = {}
-        for deployment in fleet.deployments_in_window(day):
+        # those likeliest to carry their upgrades out are served first
+        for deployment in sorted(fleet.deployments_in_window(day),
+                                 key=lambda d: -self.trust.get(d.team_id, TRUSTED)):
             deployment_id = deployment.deployment_id
             self.open[deployment_id] = deployment
             self.waits[deployment_id] = _wait(deployment, day)
-            self.criticality[deployment_id] = deployment.criticality
+            self.criticality[deployment_id] = (deployment.criticality
+                                               * self.trust.get(deployment.team_id, TRUSTED))
             self.chosen[deployment_id] = {}
             self.demands[deployment_id] = {}
         self.stop_at = self.begun + HARD_STOP
@@ -183,16 +213,24 @@ class Planner:
     def _weights(self) -> dict:
         """deployment_id -> {package: {advisory_id: weight over the next LOOK_DAYS days}}."""
         horizon = self.day + LOOK_DAYS - 1
+        accepted = self.fleet.acceptances.accepted_until
         found = {}
         for deployment_id, deployment in self.fleet.deployments.items():
             packages: dict = {}
-            criticality = deployment.criticality
+            criticality = deployment.criticality * self.trust.get(deployment.team_id, TRUSTED)
             for advisory_id, (_, fix_by) in deployment.exposures.items():
-                late = min(LOOK_DAYS, max(0, horizon - fix_by))
+                # Stage 4: one accepted on the plan's day weighs nothing until that runs out,
+                # and rule 4 does not count it.
+                until = accepted(deployment_id, advisory_id, self.day)
+                first = self.day if until is None else until + 1
+                days = self.day + LOOK_DAYS - first
+                if days <= 0:
+                    continue
+                late = min(days, max(0, horizon - fix_by))
                 package = self.fleet.advisories[advisory_id].package
                 packages.setdefault(package, {})[advisory_id] = (
                     criticality * self.urgency[advisory_id]
-                    * (LOOK_DAYS + (OVERDUE_FACTOR - 1) * late))
+                    * (days + (OVERDUE_FACTOR - 1) * late))
             found[deployment_id] = packages
         return found
 

@@ -1,4 +1,5 @@
-"""The stage-3 starting policy ("A starting policy" of stage-3.md), written out here so the
+"""The stage-4 starting policy ("A starting policy" of stage-4.md: stage 3's, with every open
+exposure accepted on the plan's day left off the list), written out here so the
 baseline stays measurable whatever the service's planner does: §14 with versions in their
 ecosystem's order, stage 2's slots, no frozen deployment and no yanked release, and an upgrade
 added only when rule 3 allows it to join the plan.
@@ -19,6 +20,9 @@ def plan(fleet, day, slots):
         sites[d] = Site({name: catalog[name].index(release.key)
                          for name, release in deployment.packages.items()}, catalog)
         for advisory_id, (_, fix_by) in deployment.exposures.items():
+            # Stage 4: what is accepted on the plan's day is left off the list.
+            if fleet.acceptances.accepted_until(d, advisory_id, day) is not None:
+                continue
             advisory = fleet.advisories[advisory_id]
             heaviness = weight(deployment.criticality, advisory.severity, advisory.exploited_day,
                                day, fix_by)
