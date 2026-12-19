@@ -569,3 +569,34 @@ def test_rule4_ten_interlinked_packages(http, slots, closable):
         assert moved == chains["q"]
     else:
         assert ups == []
+
+
+def test_rule4_one_tangle_of_ten(http):
+    """One tangle of ten packages (more than any 8-package full-search threshold): p0<-p1<-p2<-p3
+    locked as above, and p4..p9 each requiring p3 in [1, 3) and the previous one in any version,
+    each with three newer releases that rule 3 allows but that close nothing. Only {p0..p3 to
+    2.0.0} closes A1. Rule 4 (checked by brute force in check_plan): a plan that leaves a slot
+    unused must contain that set whenever it fits; decoy moves may fill slots instead."""
+    t = Driver(http, [{"deployment_id": "d1", "team_id": "t1", "criticality": 5,
+                       "windows": list(range(7))}])
+    P = "plain"
+    chain = ["p0", "p1", "p2", "p3"]
+    for i, name in enumerate(chain):
+        below = [(chain[i - 1], "1.0.0", "2.0.0")] if i else []
+        above = [(chain[i - 1], "2.0.0", None)] if i else []
+        t.release(P, name, "1.0.0", below)
+        t.release(P, name, "1.5.0", below + [("ghost", None, None)])
+        t.release(P, name, "2.0.0", above)
+    rest = ["p4", "p5", "p6", "p7", "p8", "p9"]
+    for i, name in enumerate(rest):
+        needs = [("p3", "1.0.0", "3.0.0")] + ([(rest[i - 1], None, None)] if i else [])
+        for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0"):
+            t.release(P, name, v, needs)
+    t.advise("A1", P, "p0", None, "2.0.0", sev=95)
+    t.scan("d1", 0, {(P, n): "1.0.0" for n in chain + rest})
+    for day, slots in ((0, 4), (1, 6), (2, 10)):
+        ups = t.plan(day, slots)            # brute-force rule 4 inside check_plan
+        moved = {u["package"] for u in ups}
+        assert set(chain) <= moved or not (set(chain) & moved), moved
+        if not set(chain) <= moved:
+            assert Model.slots_taken(ups) == slots, f"slots {slots}: short plan without the closing set"
