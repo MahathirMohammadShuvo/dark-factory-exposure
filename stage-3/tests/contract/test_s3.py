@@ -524,3 +524,48 @@ def test_as_of_exposure_flags_and_summary_weights(svc):
     assert s(9)["risk"] == 1 * 95 * 10 * 5 and s(9)["overdue"] == 1
     assert [(e["exploited"], e["overdue"]) for e in ex(8)] == [(True, False)]
     assert [(e["exploited"], e["overdue"]) for e in ex(9)] == [(True, True)]
+
+
+# ---- rule 4 under pressure: ten interlinked packages, only 4- and 3-upgrade sets close ---
+
+def _locked_chains(http):
+    """One deployment, ten plain packages. Chain p0<-p1<-p2<-p3 (each 1.x requires the one
+    below at <2.0.0, each 2.0.0 at >=2.0.0) with p4..p6 requiring p3 anywhere in [1, 3); chain
+    q0<-q1<-q2 the same. A1 covers p0 below 2.0.0, B1 covers q0 below 2.0.0. Every 1.5.0 needs a
+    package the deployment does not run, so rule 3 never allows it: the only closing sets are
+    all four p's to 2.0.0 and all three q's to 2.0.0."""
+    t = Driver(http, [{"deployment_id": "d1", "team_id": "t1", "criticality": 5,
+                       "windows": list(range(7))}])
+    P = "plain"
+    for chain in (["p0", "p1", "p2", "p3"], ["q0", "q1", "q2"]):
+        for i, name in enumerate(chain):
+            below = [(chain[i - 1], "1.0.0", "2.0.0")] if i else []
+            above = [(chain[i - 1], "2.0.0", None)] if i else []
+            t.release(P, name, "1.0.0", below)
+            t.release(P, name, "1.5.0", below + [("ghost", None, None)])
+            t.release(P, name, "2.0.0", above)
+    for i, name in enumerate(["p4", "p5", "p6"]):
+        t.release(P, name, "1.0.0", [("p3", "1.0.0", "3.0.0")] + ([("p4", None, None)] if i else []))
+    t.advise("A1", P, "p0", None, "2.0.0", sev=90)
+    t.advise("B1", P, "q0", None, "2.0.0", sev=40)
+    t.scan("d1", 0, {(P, n): "1.0.0" for n in ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "q0", "q1", "q2"]})
+    return t
+
+
+@pytest.mark.parametrize("slots,closable", [(2, set()), (3, {"q"}), (4, {"p", "q"}), (7, {"p", "q"}), (20, {"p", "q"})])
+def test_rule4_ten_interlinked_packages(http, slots, closable):
+    t = _locked_chains(http)
+    ups = t.plan(0, slots)            # check_plan: rule 3 per deployment, rule 4 by brute force
+    moved = {u["package"] for u in ups}
+    chains = {"p": {"p0", "p1", "p2", "p3"}, "q": {"q0", "q1", "q2"}}
+    for name, members in chains.items():
+        assert not (moved & members) or members <= moved, f"{name}: partial chain {moved}"
+    assert all(u["version"] == "2.0.0" for u in ups)
+    if slots >= 7:
+        assert moved == chains["p"] | chains["q"]
+    elif slots >= 4:
+        assert moved in (chains["p"], chains["q"]), moved
+    elif slots == 3:
+        assert moved == chains["q"]
+    else:
+        assert ups == []
