@@ -30,6 +30,7 @@ from .journal import VERSION, Journal, decode, encode, export_document, read_doc
 
 SUCCESS = (200, 201)
 KEY_LIMIT = 200                      # spec §12
+SCANS = "/deployments/{deployment_id}/scans"      # the one request that may be late (D35)
 BODY_LIMIT = 512 * 1024 * 1024       # an import document is the largest body
 _INVALID = object()                  # a body that is not JSON
 
@@ -243,8 +244,8 @@ class App:
                 raise ApiError(409, "idempotency_key_reuse",
                                "this key was used for a different request")
             day = args.get("day")
-            if day is not None and day < state.fleet.max_day:
-                raise ApiError(409, "stale_time", "the day is before one already accepted")
+            if day is not None and day < self._earliest_day(route, state.fleet):
+                raise ApiError(409, "stale_time", "the day is too far behind those accepted")
             status, result = route.handle(state.fleet, caller, params, args)
             self._accept_day(state.fleet, status, day)
             response = _text(result)
@@ -257,6 +258,15 @@ class App:
                 "status": status}, canonical, response))
             state.records[slot] = Record(fingerprint, status, response)
         return Reply(status, response.encode("utf-8"), self.journal.position)
+
+    @staticmethod
+    def _earliest_day(route, fleet) -> int:
+        """The lowest `day` the request may carry: the highest accepted, except that a scan
+        may be `fleet.late_days` behind it, though never before `fleet.import_floor`."""
+        late = getattr(fleet, "late_days", 0) if route.pattern == SCANS else 0
+        if not late:
+            return fleet.max_day
+        return max(fleet.max_day - late, getattr(fleet, "import_floor", 0))
 
     @staticmethod
     def _accept_day(fleet, status: int, day: int | None) -> None:
