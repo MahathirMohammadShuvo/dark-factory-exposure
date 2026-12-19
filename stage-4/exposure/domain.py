@@ -677,6 +677,8 @@ class Fleet:
             self.acceptances.accepted_until)
 
     def summary_at(self, as_of: int, known: int | None = None) -> dict:
+        if as_of == self.max_day:  # today as known today, which the running totals hold
+            return self.summary()
         accepted = {(row[0], row[1]) for row in self.acceptances.accepted_on(as_of)}
         return self.history.summary_at(as_of, known, accepted)
 
