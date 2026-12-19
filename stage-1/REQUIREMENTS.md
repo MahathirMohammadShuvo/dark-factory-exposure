@@ -78,8 +78,9 @@ below are verbatim excerpts). Status: `open` → `built` (commit) → `passed` (
 
 | Item | Status | Commit | Evidence |
 |---|---|---|---|
-| S1-W1 | assigned | | |
+| S1-W1 | merged | e48256d → 8e2b2eb | Reviewer PASS (shell scope): unittest 23/23; image start pending W2 |
 | S1-W2 | assigned | | |
 | S1-W3 | assigned | | |
 | S1-W4 | assigned | | |
 | S1-W5 | waiting on W2 | | |
+| S1-W6 | assigned (Builder A): full-volume import/restart timing tool `stage-1/tools/load.py` | | |
