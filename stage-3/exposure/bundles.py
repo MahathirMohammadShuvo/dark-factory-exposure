@@ -15,11 +15,12 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from itertools import accumulate
 from operator import xor
+from time import perf_counter
 
 MOST_STEPS = 200        # sets looked at in one search before it settles for the best found
 # D32: a deployment on which at most this many packages are tied to one another by
-# requirements is searched to the end, whatever it takes. Only searches of larger tangles draw
-# on a budget of work, so that a plan still answers in time.
+# requirements is searched to the end, however long it takes. Only the search of a larger
+# tangle stops when the plan's time for rule 4 is up (see `planner.py`).
 SEARCHED_IN_FULL = 8
 
 
@@ -208,36 +209,92 @@ class Site:
                  if i > self.running[name] and i not in found]
         return extra + found if extra else found
 
+    def mend(self, asked: dict, fixed: dict, budget: int, price, paid: dict) -> dict | None:
+        """The quick answer most searches have: mend each broken requirement with the newest
+        release that agrees with what is moving, without looking back. Only what a new move
+        touches is looked at, `fixed` holding together already. None proves nothing."""
+        catalog, running = self.catalog, self.running
+        moved = dict(asked)
+        together = {**fixed, **moved}
+        demands: dict = {}
+        for name, index in together.items():
+            for required, start, end in catalog[name].needs(index, catalog):
+                demands.setdefault(required, []).append((start, end))
+        pending = list(asked)
+
+        def move(name) -> bool:
+            for index in self.candidates(name, paid):
+                if self.agrees(name, index, together, demands):
+                    moved[name] = together[name] = index
+                    for required, start, end in catalog[name].needs(index, catalog):
+                        demands.setdefault(required, []).append((start, end))
+                    pending.append(name)
+                    return True
+            return False
+
+        while pending:
+            name = pending.pop()
+            index = together[name]
+            for start, end in demands.get(name, ()):
+                if not start <= index < end:
+                    return None
+            for required, start, end in catalog[name].needs(index, catalog):
+                there = together.get(required, running.get(required))
+                if there is None:
+                    return None
+                # `move` only takes a release that meets what is asked of it
+                if not start <= there < end and (required in together or not move(required)):
+                    return None
+            for holder in self.dependents.get(name, ()):
+                if holder in together:
+                    continue
+                for required, start, end in catalog[holder].needs(running[holder], catalog):
+                    if required == name and not start <= index < end and not move(holder):
+                        return None
+        cost = sum(price(n, i) for n, i in moved.items())
+        return moved if cost <= budget else None
+
     def solve(self, asked: dict, fixed: dict, budget: int, price,
               allowance: list | None = None, paid: dict | None = None,
-              exact: bool = False) -> dict | None:
+              exact: bool = False, deadline: float | None = None) -> dict | None:
         """A set of further upgrades, holding `asked`, that rule 3 lets join the `fixed` ones,
         at a `price` of at most `budget`; None when there is none.
 
         With `exact`, the search is exhaustive and answers with the first set it meets: only
         sets that cost more than `budget` are cut, so None means that nothing fits (rule 4).
-        The one exception is a tangle of more than `SEARCHED_IN_FULL` packages, whose search
-        draws on `allowance` and stops when that is spent (D32). Otherwise it looks for the cheapest and gives up after a while, `allowance` holding the
+        The one exception (D32): in a tangle of more than `SEARCHED_IN_FULL` packages it
+        stops once `deadline` (a `time.perf_counter` reading) has passed. Otherwise it looks for the cheapest and gives up after a while, `allowance` holding the
         number of sets that such searches may still look at between them."""
         if any(name in fixed for name in asked):
             return None
         catalog, paid = self.catalog, paid or {}
         if not exact and allowance is not None and allowance[0] <= 0:
             return None
-        # A refusal that no price had a part in stands for every deployment whose packages
-        # bound to these run, and already have on the plan, the same releases.
-        refusal = None
+        # What an exhaustive search answers stands for every deployment whose packages bound
+        # to these run, and already have on the plan, the same releases: a set found is taken
+        # again where it fits the budget, and releases that require the same and meet the same
+        # requirements are refused alike when no price had a part in the refusal.
+        answered = refusal = None
         if exact:
             around = self.around(next(iter(asked)))
-            refusal = (tuple(asked.items()), around,
-                       tuple((n, fixed[n]) for n, _ in around if n in fixed))
+            have = tuple((n, fixed[n]) for n, _ in around if n in fixed)
+            answered = (tuple(asked.items()), around, have)
+            found = catalog.solved.get(answered)
+            if found is not None and sum(price(n, i) for n, i in found.items()) <= budget:
+                return dict(found)
+            refusal = (tuple((n, catalog[n].needs(i, catalog), bisect_right(self.bounds(n), i))
+                             for n, i in asked.items()), around, have)
             if refusal in catalog.refused:
                 return None
+            found = self.mend(asked, fixed, budget, price, paid)
+            if found is not None:
+                catalog.solved[answered] = found
+                return dict(found)
         best, limit, steps, seen, priced_out = None, budget + 1, 0, set(), False
-        capped = exact and allowance is not None and len(around) > SEARCHED_IN_FULL
-        if capped:
-            most = allowance[0]
-        elif exact:
+        timed = exact and deadline is not None and len(around) > SEARCHED_IN_FULL
+        if timed and perf_counter() > deadline:
+            return None
+        if exact:
             most = float("inf")
         else:
             most = MOST_STEPS if allowance is None else min(MOST_STEPS, allowance[0])
@@ -252,6 +309,9 @@ class Site:
                 continue
             seen.add(state)
             steps += 1
+            if timed and not steps % 32 and perf_counter() > deadline:
+                stack.append((moved, cost))     # unfinished: no refusal to remember
+                break
             together = {**fixed, **moved} if fixed else moved
             broken = list(self.violations(together))
             if not broken:
@@ -281,10 +341,10 @@ class Site:
             # pushed in reverse, so that the newest is tried first
             for name, index in reversed(fewest):
                 stack.append(({**moved, name: index}, cost + price(name, index)))
-        if capped:
-            allowance[0] -= steps
         if exact:
-            if best is None and not priced_out and not stack:
+            if best is not None:
+                catalog.solved[answered] = best
+            elif not priced_out and not stack:
                 catalog.refused.add(refusal)
         elif allowance is not None:
             allowance[0] -= steps
