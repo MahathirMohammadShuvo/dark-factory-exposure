@@ -85,16 +85,15 @@ class Journal:
         return list(self._lines)
 
     def _keep(self, lines: list[str]) -> None:
+        # Each line is encoded and digested as it arrives, not when an export is asked for:
+        # an export has 1 s (§2), a restart and an import have far longer.
         self._lines = list(lines)
-        self._quoted: list[str] = []        # lines as JSON strings, filled in by `snapshot`
-        self._seal = hashlib.sha256()       # over the lines quoted so far
+        self._quoted = [json.dumps(line) for line in lines]
+        self._seal = hashlib.sha256()
+        _add(self._seal, lines)
 
     def snapshot(self) -> tuple[list[str], str]:
-        """What `export_document` needs, as of now. Each line is encoded and digested once,
-        by the first snapshot to include it, so writes, restarts and imports do not pay."""
-        fresh = self._lines[len(self._quoted):]
-        self._quoted.extend(map(json.dumps, fresh))
-        _add(self._seal, fresh)
+        """What `export_document` needs, as of now. Cheap: nothing is encoded here."""
         return list(self._quoted), self._seal.copy().hexdigest()
 
     @property
@@ -106,6 +105,8 @@ class Journal:
         """Write one entry. It is durable only after `sync(position)`."""
         self._write(self._fd, (line + "\n").encode("ascii"))
         self._lines.append(line)
+        self._quoted.append(json.dumps(line))
+        _add(self._seal, [line])
         with self._cond:
             self._written += 1
 
