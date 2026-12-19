@@ -21,8 +21,13 @@ from exposure.server import App, Server
 
 # ---- the stand-in domain: notes that callers add, and a decision taken once a day -------
 
+class History:
+    floor = 0
+
+
 class Fleet:
     def __init__(self, tokens):
+        self.history = History()
         self.tokens = tokens
         self.max_day = 0
         self.notes = []
@@ -362,7 +367,8 @@ class Transfer(FilledCase):
         entries = document["entries"]
         for bad in ([entries[0], "{}"], [entries[0], "not json"], [entries[0] + "\n"],
                     [entries[0].replace("\t", " ")], entries[1:]):
-            seal = hashlib.sha256("".join(line + "\n" for line in bad).encode()).hexdigest()
+            seal = hashlib.sha256(("version 2\n" + "".join(line + "\n" for line in bad))
+                                  .encode()).hexdigest()
             self.assertError(self.call("POST", "/_test/import",
                                        {**document, "entries": bad, "digest": seal}),
                              422, "validation_failed")
@@ -385,6 +391,28 @@ class Transfer(FilledCase):
         response.data = response.read()
         return response
 
+    def test_S3_R10_an_earlier_stages_export_sets_the_history_floor(self):
+        self.fill()
+        _, document = self.call("GET", "/_test/export")
+        self.assertEqual(document["version"], 2)
+        # Stages 1 and 2 wrote the same lines as version 1, sealed by the lines alone.
+        lines = document["entries"]
+        seal = hashlib.sha256("".join(line + "\n" for line in lines).encode()).hexdigest()
+        earlier = {**document, "version": 1, "digest": seal}
+        floor = lambda: self.service.app._state.fleet.history.floor
+        self.assertEqual(floor(), 0)
+        self.assertEqual(self.call("POST", "/_test/import", earlier)[0], 204)
+        self.assertEqual(floor(), 4)              # the highest day `fill` reaches
+        self.same()
+        self.note("later", day=9)
+        self.restart()
+        self.assertEqual(floor(), 4)
+        _, again = self.call("GET", "/_test/export")
+        self.call("POST", "/_test/reset", RESET)
+        self.assertEqual(floor(), 0)
+        self.assertEqual(self.call("POST", "/_test/import", again)[0], 204)
+        self.assertEqual(floor(), 4)
+
     def test_r36_an_empty_service_exports_and_imports(self):
         self.service.stop()
         self.service = Service(self.path + ".empty")
@@ -399,7 +427,8 @@ class Transfer(FilledCase):
         altered["entries"][1] = altered["entries"][1].replace('"status":201', '"status":200')
         self.assertNotEqual(altered, document)
         cut = {**document, "entries": document["entries"][:-1]}
-        for bad in ({}, [], altered, cut, {**document, "extra": 1}, {**document, "version": 2},
+        for bad in ({}, [], altered, cut, {**document, "extra": 1}, {**document, "version": 3},
+                    {**document, "version": 1},
                     {**document, "digest": "0" * 64}, {**document, "entries": "no"}):
             self.assertError(self.call("POST", "/_test/import", bad), 422, "validation_failed")
         self.assertError(self.call("POST", "/_test/import", raw=b"{"), 422, "validation_failed")

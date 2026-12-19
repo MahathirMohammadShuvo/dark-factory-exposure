@@ -52,7 +52,7 @@ button.secondary { background: transparent; color: var(--accent); }
 .toolbar { display: flex; flex-wrap: wrap; gap: .5rem .75rem; align-items: center; margin-bottom: .75rem; }
 .row {
   display: grid; gap: .25rem .75rem; align-items: center; padding: .55rem .25rem;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1.5fr) minmax(0, 1.1fr) 6rem 6.5rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1fr) 6rem 6.5rem;
   border-bottom: 1px solid var(--line);
 }
 .row > * { overflow-wrap: anywhere; min-width: 0; }
