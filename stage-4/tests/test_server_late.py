@@ -1,17 +1,16 @@
-"""The shell's day check for late scans (S4, D35), with a small stand-in domain."""
+"""The shell asks each route how old a request may be and how to read it (S4, D35, D36),
+shown with a small stand-in domain."""
 import json
 from types import SimpleNamespace
 
-from exposure.core import Caller
+from exposure.core import ApiError, Caller
 from exposure.journal import Journal
-from exposure.server import SCANS, App
+from exposure.server import App
 
 
 class Fleet:
-    late_days = 14
-
     def __init__(self):
-        self.max_day, self.import_floor, self.seen = 0, 0, []
+        self.max_day, self.seen = 0, []
 
     @classmethod
     def from_reset(cls, body):
@@ -23,50 +22,55 @@ class Fleet:
 
 def keep(fleet, caller, params, args):
     fleet.seen.append(args["day"])
-    return 200, {"day": args["day"]}
+    return 200, {"day": args["day"], "read": args.get("read")}
 
 
-def route(pattern):
+def route(pattern, **more):
     return SimpleNamespace(method="POST", pattern=pattern, roles={"scanner"}, idempotent=True,
                            check_path=lambda *_: None,
-                           parse=lambda body, query: {"day": body["day"]}, handle=keep)
+                           parse=lambda body, query: {"day": body["day"]}, handle=keep, **more)
 
 
-ROUTES = [route(SCANS), route("/other")]
+def read_by_path(fleet, params, body, query):
+    if params["thing"] != "known":
+        raise ApiError(422, "validation_failed", "not read for this one")
+    return {"day": body["day"], "read": params["thing"]}
 
 
-def service(tmp_path):
-    app = App(ROUTES, Fleet.from_reset, Journal(str(tmp_path / "journal")))
-    assert app.dispatch("POST", "/_test/reset", None, None, b"{}").status == 204
+ROUTES = [route("/late", oldest_day=lambda fleet: fleet.max_day - 14), route("/strict"),
+          route("/read/{thing}", read=read_by_path)]
+
+
+def service(path):
+    app = App(ROUTES, Fleet.from_reset, Journal(str(path)))
     keys = iter(range(1000))
 
-    def post(day, path="/deployments/d/scans"):
-        return app.dispatch("POST", path, "Bearer s", f"k{next(keys)}",
-                            json.dumps({"day": day}).encode()).status
+    def post(day, target="/late"):
+        reply = app.dispatch("POST", target, "Bearer s", f"k{app.journal.position}-{next(keys)}",
+                             json.dumps({"day": day}).encode())
+        return reply.status
 
     return app, post
 
 
-def test_S4_D35_a_scan_may_be_fourteen_days_late_and_nothing_else_may(tmp_path):
-    app, post = service(tmp_path)
+def test_S4_D35_a_route_says_how_late_it_takes_a_request(tmp_path):
+    app, post = service(tmp_path / "journal")
+    assert app.dispatch("POST", "/_test/reset", None, None, b"{}").status == 204
     assert post(30) == 200
     assert [post(day) for day in (16, 15, 29, 30)] == [200, 409, 200, 200]
-    assert post(29, "/other") == 409 and post(30, "/other") == 200
-    assert app._state.fleet.max_day == 30            # a late scan never raises it
-    assert post(31) == 200 and post(16) == 409
+    assert post(29, "/strict") == 409 and post(30, "/strict") == 200
+    assert app._state.fleet.max_day == 30            # a late request never raises it
     app.journal.close()
+    again, _ = service(tmp_path / "journal")         # replayed: late ones are taken again
+    assert again._state.fleet.seen == [30, 16, 29, 30, 30]
+    again.journal.close()
 
 
-def test_S4_R13_a_late_scan_never_reaches_behind_an_import(tmp_path):
-    app, post = service(tmp_path)
-    assert post(30) == 200
-    app._state.fleet.import_floor = 25
-    assert [post(day) for day in (24, 25)] == [409, 200]
+def test_S4_D36_a_route_may_read_its_body_by_what_the_path_names(tmp_path):
+    app, post = service(tmp_path / "journal")
+    assert app.dispatch("POST", "/_test/reset", None, None, b"{}").status == 204
+    assert post(1, "/read/known") == 200 and post(1, "/read/other") == 422
     app.journal.close()
-
-
-def test_S4_D35_a_domain_without_late_scans_takes_none(tmp_path, monkeypatch):
-    monkeypatch.setattr(Fleet, "late_days", 0)
-    app, post = service(tmp_path)
-    assert post(30) == 200 and post(29) == 409
-    app.journal.close()
+    again, _ = service(tmp_path / "journal")
+    assert again._state.fleet.seen == [1]
+    again.journal.close()
