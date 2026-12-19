@@ -4,7 +4,7 @@ can be compared over many seeds. It does not audit a service: `measure.py` does 
 
     python lab.py --planner current --seeds 1-5 --profiles default,scarce --jobs 2
 
-A planner is `baseline` (stage-3 "A starting policy"), `current` (the service's `exposure.planner`) or the name of
+A planner is `baseline` (stage-4 "A starting policy"), `current` (the service's `exposure.planner`) or the name of
 a module in `tools/policies/`, with optional `@name=value,...` parameters; each provides
 `plan(fleet, day, slots)`. `--service` names the
 folder that holds the `exposure` package (default: the stage folder this file sits in).
@@ -45,6 +45,7 @@ class Stub:
         self.slowest = 0.0
         self.domain = importlib.import_module("exposure.domain")
         self.routes = importlib.import_module("exposure.routes")
+        extra = importlib.import_module("exposure.routes_extra")
 
         def timed(fleet, day, slots):
             started = time.perf_counter()
@@ -54,7 +55,8 @@ class Stub:
 
         self.routes.planner = type("Chosen", (), {"plan": staticmethod(timed)})
         self.patterns = [(route, re.compile(re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", route.pattern)))
-                         for route in self.routes.ROUTES if route.method == "POST"]
+                         for route in (*self.routes.ROUTES, *extra.ROUTES)
+                         if route.method == "POST"]
 
     def reset(self, body):
         self.fleet = self.domain.Fleet.from_reset(body)
@@ -65,17 +67,26 @@ class Stub:
         params = found.groupdict()
         caller = self.fleet.caller_for_token(token)
         route.check_path(self.fleet, caller, params)
-        args = route.parse(body, {})
+        args = route.read(self.fleet, params, body, {})
         status, answer = route.handle(self.fleet, caller, params, args)
         self.fleet.max_day = max(self.fleet.max_day, args.get("day", 0))
         return status, answer
 
 
 class LabWorld(sim.World):
-    """The kit's world without the daily read-back of exposures. Rules 3 and 4 are still held
-    to every plan."""
+    """The kit's world without the daily read-back and the account kept only for reading the
+    past (which the lab never does: `measure.py` audits it over HTTP)."""
 
     def compare(self):
+        pass
+
+    def send(self, path, token, body, *expected):
+        return sim.world_1.World.send(self, path, token, body, *expected)
+
+    def moment(self, *args, **kwargs):
+        pass
+
+    def rebuild(self, deployment_id):
         pass
 
 

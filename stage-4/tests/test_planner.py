@@ -514,3 +514,50 @@ def test_S3_R6_D33_a_plan_stops_at_the_hard_limit_keeps_rule_3_and_says_so(capsy
     assert "cut at the time limit" in capsys.readouterr().err
     assert len(plan(fleet, 0, 10)) == 10
     assert "cut at the time limit" not in capsys.readouterr().err
+
+
+# ---- stage 4: accepted risk, withdrawals and upgrades that fail --------------------------
+
+def two_exposures(deployments=(("d1", "t1", 3, EVERY_DAY),)) -> Service:
+    service = Service(*deployments)
+    for package in ("liba", "libb"):
+        for version in ("1.0.0", "2.0.0"):
+            release(service, "plain", package, version)
+    advise(service, "heavy", "plain", "liba", [(None, "2.0.0")], severity=80)
+    advise(service, "light", "plain", "libb", [(None, "2.0.0")], severity=20)
+    for deployment_id in service.fleet.deployment_ids:
+        scan(service, deployment_id, ("plain", "liba", "1.0.0"), ("plain", "libb", "1.0.0"))
+    return service
+
+
+def test_S4_R11_an_accepted_exposure_does_not_take_the_slot():
+    service = two_exposures()
+    assert [u["package"] for u in upgrades_of(service, 0, 1)] == ["liba"]
+    service.fleet.acceptances.add("d1", "heavy", 0, 40)
+    assert [u["package"] for u in upgrades_of(service, 7, 1)] == ["libb"]
+    # Once the acceptance has run out, it counts again.
+    assert [u["package"] for u in upgrades_of(service, 41, 1)] == ["liba"]
+
+
+def test_S4_R2_a_withdrawn_advisory_is_no_longer_planned_for():
+    service = two_exposures()
+    service.ok(FEED, "POST", "/advisories/heavy/withdrawal", {"day": 0})
+    assert [u["package"] for u in upgrades_of(service, 0, 1)] == ["libb"]
+
+
+def test_S4_R12_a_team_whose_upgrades_do_not_show_waits_behind_one_whose_do():
+    deployments = tuple((f"d{i}", "t1" if i < 4 else "t2", 5 if i < 4 else 3, EVERY_DAY)
+                        for i in range(8))
+    service = two_exposures(deployments)
+    assert {u["deployment_id"] for u in upgrades_of(service, 0, 4)} == {"d0", "d1", "d2", "d3"}
+    # t1 carries none of them out; t2 has not been asked yet, and is served before t1 now.
+    assert {u["deployment_id"] for u in upgrades_of(service, 1, 4)} == {"d4", "d5", "d6", "d7"}
+
+
+def test_S4_R12_a_team_that_carried_its_upgrades_out_keeps_its_place():
+    deployments = (("d0", "t1", 5, EVERY_DAY), ("d1", "t2", 3, EVERY_DAY))
+    service = two_exposures(deployments)
+    assert [u["deployment_id"] for u in upgrades_of(service, 0, 1)] == ["d0"]
+    scan(service, "d0", ("plain", "liba", "2.0.0"), ("plain", "libb", "1.0.0"))
+    assert [(u["deployment_id"], u["package"]) for u in upgrades_of(service, 1, 1)] == [
+        ("d1", "liba")]

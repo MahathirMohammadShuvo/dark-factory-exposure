@@ -1,6 +1,6 @@
-# Loss measurement, stage 3 (not part of the service)
+# Loss measurement, stage 4 (not part of the service)
 
-Quarters come from the kit's `world_3` (its audit also reads the past back).
+Quarters come from the kit's `world_4` (its audit also reads the past back).
 
 Needs the event kit (`EXPOSURE_KIT`, default `C:\Users\User\df\final\starfield-buildathon-2026`)
 and a Python with `httpx`. Run long simulations through the factory's heavy-work lock.
