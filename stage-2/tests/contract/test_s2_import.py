@@ -84,3 +84,23 @@ def test_stage1_export_imports_and_continues(stage1, svc):
     assert svc.http.post("/_test/import", content=doc2.content, timeout=10,
                          headers={"Content-Type": "application/json"}).status_code == 204
     assert ok(svc.ops.get("/exposures"))["exposures"] == [e]
+
+
+def test_stage1_refusal_of_a_stage2_body_repeats_as_refused(stage1, svc):
+    """A stage-1 refusal is repeated exactly as it was, even when stage 2 would now accept the
+    same body (here an `ecosystem` field, unknown to stage 1)."""
+    assert do_reset(stage1, fleet_body()).status_code == 204
+    body = {"ecosystem": "plain", "package": "libz", "version": "1.0.0", "day": 0}
+    first = Caller(stage1, FEED).post("/releases", body, key="eco")
+    assert first.status_code == 422
+    doc = stage1.get("/_test/export", timeout=10)
+    r = svc.http.post("/_test/import", content=doc.content, timeout=10,
+                      headers={"Content-Type": "application/json"})
+    assert r.status_code == 204, r.text[:300]
+    again = svc.feed.post("/releases", body, key="eco")
+    assert (again.status_code, again.json()) == (422, first.json())
+    # the same body under a fresh key is a stage-2 request, and stage 2 accepts it
+    ok(svc.feed.post("/releases", body), 201)
+    # a different body under the old key is still a reuse
+    err(svc.feed.post("/releases", {**body, "version": "2.0.0"}, key="eco"),
+        409, "idempotency_key_reuse")
