@@ -6,7 +6,7 @@ and prints each quarter's loss, its score against the starting policy and the sl
 
 `--candidate` and `--baseline` take a base URL or a stage folder, which is then served with
 this Python on a free port and a temporary data folder. Without `--baseline`, the starting
-policy of stage 2 is played in process (`lab.py`); it makes the same plans a service following it does.
+policy of stage 3 is played in process (`lab.py`); it makes the same plans a service following it does.
 A quarter that breaks a rule, answers after 1 s or misreports scores 0. The last line is the
 one number to compare runs by.
 """
