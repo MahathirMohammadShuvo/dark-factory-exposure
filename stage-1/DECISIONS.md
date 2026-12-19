@@ -75,3 +75,50 @@ move the fix-by day of an exposure already open."
 **Decision.** A path no route matches, or a method a path does not support, is
 `404 not_found` with the error envelope.
 **Why.** The spec defines no other code; "An unknown id in a path is `404 not_found`".
+
+## D2a Reset and import replace the journal (refines D2, proposed by Builder A)
+**Decision.** A reset or an import atomically replaces the journal file (write a new file,
+fsync, rename) instead of appending. The journal is therefore always the last reset or import
+followed by the recorded requests, which are exactly the export's entries.
+**Why.** "`POST /_test/reset` replaces all state"; the export must hold "the completed responses
+of §12" and nothing from before the reset.
+
+## D8 Replay restores plans, it does not recompute them (proposed by Builder A)
+**Decision.** When the journal or an import is replayed, the server passes the first response
+in `args["replay"]`. The `/plans` handler then restores the recorded plan's upgrades and does
+not call the planner. Every other handler re-applies its request as usual.
+**Why.** "every response the service has sent stays true after it" and "After an import, the
+service behaves as the exporting one would have" — a plan already given must stay exactly as it
+was, even if the planner later changes or is slow; replay must also fit "Start to first healthy
+response 60 s" and the 10 s import limit.
+
+## D9 A rescan that stays inside an advisory's ranges keeps the exposure (Reviewer reading a)
+**Decision.** If a scan changes the version of a package but the new version is still inside a
+range of the advisory (the same or another range), the exposure stays open: same `opened_day`,
+same `fix_by`; its `version` shows the new version.
+**Why.** "It opens on the day rule 2 starts to hold … and closes on the day it stops holding" —
+rule 2 never stopped holding; "`version` is the version the deployment runs"; rule 5.
+
+## D10 An edited export document is foreign (Reviewer reading b)
+**Decision.** Any document whose digest does not match its content, or whose format/version is
+not ours, is 422 and changes nothing.
+**Why.** "An import of a document the service did not produce is `422 validation_failed` and
+changes nothing."
+
+## D11 Numbers must be JSON integers (Reviewer reading c)
+**Decision.** Where an integer is expected, `true`/`false`, fractions and `3.0` are a wrong type
+(422).
+**Why.** "a wrong type or a value out of range is `422 validation_failed`"; "Days are integers".
+
+## D12 Query parameters are strict (Builder B reading 1)
+**Decision.** On `GET /exposures`, a query parameter other than `deployment_id`, `limit` and
+`after`, or one given twice, is 422.
+**Why.** "A request body, or an object inside it, with a field that is not named for it is
+`422 validation_failed`" — the query is a GET request's input; a repeated parameter has no
+single value "named for it".
+
+## D13 A malformed team_id in a token request is 422, an unknown one 404 (Builder B reading 2)
+**Decision.** `POST /tokens` with a `team_id` that does not match the id pattern is 422 (body
+step); a well-formed `team_id` with no such team is 404 (state step).
+**Why.** §4 order: "the body … then the state the request needs"; §3 names the id pattern;
+§5 "An unknown team is `404 not_found`".

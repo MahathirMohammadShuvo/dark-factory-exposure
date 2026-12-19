@@ -78,8 +78,10 @@ below are verbatim excerpts). Status: `open` → `built` (commit) → `passed` (
 
 | Item | Status | Commit | Evidence |
 |---|---|---|---|
-| S1-W1 | assigned | | |
-| S1-W2 | assigned | | |
-| S1-W3 | assigned | | |
+| S1-W1 | merged | e48256d → 8e2b2eb | Reviewer PASS (shell scope): unittest 23/23; image start pending W2 |
+| S1-W2 | merged | ccb6ad0/e0cfe25 → b23d700 | Reviewer PASS: contract 349/349 in container (--cpus 2); unit 195; isolated check claimed stage 1 (checks/20261219-144601-builder-b-s1-w2-merged-s1-isolated) |
+| S1-W3 | merged | 0fd4775 → fb1229a | 349 checks, all pass against W1+W2 |
 | S1-W4 | assigned | | |
-| S1-W5 | waiting on W2 | | |
+| S1-W5 | in progress (Optimizer); baseline = b23d700 | | |
+| S1-W7 | assigned (Builder B): read caches and indexes in domain.py for full-volume concurrency | | |
+| S1-W6 | assigned (Builder A): full-volume import/restart timing tool `stage-1/tools/load.py` | | |
