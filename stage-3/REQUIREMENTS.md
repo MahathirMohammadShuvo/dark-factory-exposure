@@ -53,4 +53,6 @@ over; stage-3 decisions start at D24 in `DECISIONS.md`.
 | S3-W5 | merged | a93ab8e → afac582; ec682ce → 8fd0180; 2fbcb9f → 8ced108 | contract suite + attacks |
 | S3-W7 | merged | 798358f → 44daadd | Reviewer PASS: 9 gap tests, no defect |
 | S3-W8 | merged | e608cc7 → cea3f58 | Reviewer PASS: dashboard 8/8, via readable at 320/1366 px |
-| Stage | awaiting STAGE PASS | | |
+| S3-W9 | merged | aefac75 → a3dcc9e | Reviewer PASS: RUN.md followed from clean archive, state kept |
+| S3-W10 | merged | aba442d | Reviewer PASS: export median 0.16 s at 96 % host load (was 0.83 s) |
+| Stage | **STAGE PASS** (Reviewer) | main 724b9dc + S3-W9/W10 (aba442d) | isolated factory_check stage 1 8/8, stage 2 12/12, stage 3 6/6, claimed 3 (checks/20261220-005312-reviewer-s3-regate-aba442d-s3-isolated); contract 575/2; load median import 4.12 s, restart ~4.4 s, export 0.16 s; spec walk R1–R11 |
