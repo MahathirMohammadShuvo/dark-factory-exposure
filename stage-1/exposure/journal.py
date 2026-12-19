@@ -1,8 +1,12 @@
 """The write-ahead journal: the durable record from which the whole state is rebuilt.
 
-The journal holds one JSON object per line: the last reset, then every response recorded
-for retries since (spec §12). Replaying the lines gives the state, so the same lines are
-also the state-transfer document (§13).
+The journal holds one line per entry: the last reset, then every response recorded for
+retries since (spec §12). Replaying the lines gives the state, so the same lines are also
+the state-transfer document (§13).
+
+A line is up to three JSON texts separated by tabs (compact ASCII JSON holds no raw tab or
+newline): the header, the request body and the response. They stay apart so that replay
+reads only what it needs and nothing is escaped or encoded twice.
 """
 from __future__ import annotations
 
@@ -15,23 +19,28 @@ FORMAT = "exposure-journal"
 VERSION = 1
 
 
-def encode(entry: dict) -> str:
-    """An entry in its canonical one-line form (ASCII, sorted keys)."""
-    return json.dumps(entry, sort_keys=True, separators=(",", ":"), allow_nan=False)
+def encode(header: dict, *texts: str) -> str:
+    """The line of an entry: its header, then the body and response texts it keeps."""
+    return "\t".join((json.dumps(header, separators=(",", ":"), allow_nan=False),) + texts)
 
 
-def _digest(lines: list[str]) -> str:
-    seal = hashlib.sha256()
+def decode(line: str) -> tuple[dict, list[str]]:
+    """The header of a line and the texts after it."""
+    header, *texts = line.split("\t")
+    return json.loads(header), texts
+
+
+def _add(seal, lines: list[str]) -> None:
+    """Extend the running digest of a journal by `lines`."""
     for line in lines:
         seal.update(line.encode("ascii"))
         seal.update(b"\n")
-    return seal.hexdigest()
 
 
-def export_document(lines: list[str]) -> str:
-    """The text of `GET /_test/export` for a journal."""
+def export_document(quoted: list[str], digest: str) -> str:
+    """The text of `GET /_test/export`, from the lines already encoded as JSON strings."""
     return '{"format":"%s","version":%d,"entries":[%s],"digest":"%s"}' % (
-        FORMAT, VERSION, ",".join(lines), _digest(lines))
+        FORMAT, VERSION, ",".join(quoted), digest)
 
 
 def read_document(document: dict) -> list[str]:
@@ -41,11 +50,14 @@ def read_document(document: dict) -> list[str]:
     if document["format"] != FORMAT or type(document["version"]) is not int \
             or document["version"] != VERSION:
         raise ValueError("unknown export format")
-    entries = document["entries"]
-    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+    lines = document["entries"]
+    if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
         raise ValueError("bad entries")
-    lines = [encode(entry) for entry in entries]
-    if document["digest"] != _digest(lines):
+    if any("\n" in line for line in lines):
+        raise ValueError("an entry is one line")
+    seal = hashlib.sha256()
+    _add(seal, lines)                             # non-ASCII is a ValueError too
+    if document["digest"] != seal.hexdigest():
         raise ValueError("digest mismatch")
     return lines
 
@@ -60,7 +72,7 @@ class Journal:
 
     def __init__(self, path: str):
         self.path = path
-        self._lines = self._load(path)
+        self._keep(self._load(path))
         self._fd = self._open(path)
         self._written = 0
         self._synced = 0
@@ -72,6 +84,18 @@ class Journal:
         """A copy of the entries."""
         return list(self._lines)
 
+    def _keep(self, lines: list[str]) -> None:
+        # Each line is encoded and digested as it arrives, not when an export is asked for:
+        # an export has 1 s (§2), a restart and an import have far longer.
+        self._lines = list(lines)
+        self._quoted = [json.dumps(line) for line in lines]
+        self._seal = hashlib.sha256()
+        _add(self._seal, lines)
+
+    def snapshot(self) -> tuple[list[str], str]:
+        """What `export_document` needs, as of now. Cheap: nothing is encoded here."""
+        return list(self._quoted), self._seal.copy().hexdigest()
+
     @property
     def position(self) -> int:
         """Grows with every write; pass it to `sync`."""
@@ -81,6 +105,8 @@ class Journal:
         """Write one entry. It is durable only after `sync(position)`."""
         self._write(self._fd, (line + "\n").encode("ascii"))
         self._lines.append(line)
+        self._quoted.append(json.dumps(line))
+        _add(self._seal, [line])
         with self._cond:
             self._written += 1
 
@@ -100,7 +126,7 @@ class Journal:
             try:
                 os.replace(temporary, self.path)
                 _sync_directory(self.path)
-                self._lines = list(lines)
+                self._keep(lines)
                 self._written += 1
                 self._synced = self._written
             finally:
@@ -155,13 +181,9 @@ class Journal:
         lines: list[str] = []
         good = 0
         for raw in data.split(b"\n")[:-1]:       # what follows the last newline is torn
-            try:
-                line = raw.decode("ascii")
-                if not isinstance(json.loads(line), dict):
-                    break
-            except ValueError:
-                break
-            lines.append(line)
+            if not (raw.startswith(b"{") and raw.isascii()):
+                break                            # not a line that was ever written
+            lines.append(raw.decode("ascii"))
             good += len(raw) + 1
         if good < len(data):
             with open(path, "r+b") as file:

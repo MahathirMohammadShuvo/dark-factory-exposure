@@ -2,6 +2,8 @@
 
 Names carry the requirement IDs of REQUIREMENTS.md that each test proves.
 """
+import gzip
+import hashlib
 import http.client
 import json
 import os
@@ -344,6 +346,45 @@ class Transfer(FilledCase):
         self.restart()
         self.same()
 
+    def test_r36_exports_follow_the_journal(self):
+        self.note("a")
+        first = self.call("GET", "/_test/export")[1]
+        self.note("b")
+        second = self.call("GET", "/_test/export")[1]
+        self.assertEqual(second["entries"][:-1], first["entries"])
+        self.assertNotEqual(second["digest"], first["digest"])
+        self.assertEqual(self.call("POST", "/_test/import", second)[0], 204)
+        self.assertEqual(self.call("GET", "/_test/export")[1], second)
+
+    def test_r36_a_sealed_document_of_bad_entries_is_refused(self):
+        self.fill()
+        _, document = self.call("GET", "/_test/export")
+        entries = document["entries"]
+        for bad in ([entries[0], "{}"], [entries[0], "not json"], [entries[0] + "\n"],
+                    [entries[0].replace("\t", " ")], entries[1:]):
+            seal = hashlib.sha256("".join(line + "\n" for line in bad).encode()).hexdigest()
+            self.assertError(self.call("POST", "/_test/import",
+                                       {**document, "entries": bad, "digest": seal}),
+                             422, "validation_failed")
+        self.assertEqual(self.notes(), self.seen)
+
+    def test_r36_a_large_export_is_compressed_for_a_client_that_accepts_it(self):
+        for number in range(40):
+            self.assertEqual(self.note(f"{number}-" + "x" * 30000, key=str(number))[0], 201)
+        plain = self.raw_export({})
+        packed = self.raw_export({"Accept-Encoding": "gzip"})
+        self.assertIsNone(plain.getheader("Content-Encoding"))
+        self.assertEqual(packed.getheader("Content-Encoding"), "gzip")
+        self.assertEqual(gzip.decompress(packed.data), plain.data)
+
+    def raw_export(self, headers):
+        connection = http.client.HTTPConnection("127.0.0.1", self.service.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/_test/export", headers=headers)
+        response = connection.getresponse()
+        response.data = response.read()
+        return response
+
     def test_r36_an_empty_service_exports_and_imports(self):
         self.service.stop()
         self.service = Service(self.path + ".empty")
@@ -355,7 +396,8 @@ class Transfer(FilledCase):
         self.fill()
         _, document = self.call("GET", "/_test/export")
         altered = json.loads(json.dumps(document))
-        altered["entries"][1]["status"] = 200
+        altered["entries"][1] = altered["entries"][1].replace('"status":201', '"status":200')
+        self.assertNotEqual(altered, document)
         cut = {**document, "entries": document["entries"][:-1]}
         for bad in ({}, [], altered, cut, {**document, "extra": 1}, {**document, "version": 2},
                     {**document, "digest": "0" * 64}, {**document, "entries": "no"}):
