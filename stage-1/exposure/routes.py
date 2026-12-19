@@ -25,6 +25,7 @@ MOST_LIMIT = 500
 MOST_RANGES = 10  # spec §7
 MOST_SLOTS = 1000  # spec §10
 _DIGITS = re.compile(r"[0-9]{1,20}")
+_SCAN_ROW = frozenset({"package", "version"})
 
 
 @dataclass(frozen=True)
@@ -132,7 +133,9 @@ def parse_scan(body: dict, query: dict) -> dict:
     check_fields(body, ("day", "packages"))
     packages = {}
     for row in check_list(body["packages"], "packages"):
-        check_fields(row, ("package", "version"), what="a package")
+        # Scans are most of a journal: a well-formed row skips the field-by-field check.
+        if not (isinstance(row, dict) and row.keys() == _SCAN_ROW):
+            check_fields(row, ("package", "version"), what="a package")
         package = _package(row["package"])
         if package in packages:
             raise invalid("a package is listed twice")
