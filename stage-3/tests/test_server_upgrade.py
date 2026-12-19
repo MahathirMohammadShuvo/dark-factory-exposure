@@ -185,3 +185,55 @@ def test_S2_R18_it_still_holds_after_a_restart_and_a_second_transfer(upgraded):
     assert new.call("POST", "/_test/import", json.loads(document))[0] == 204
     assert (new.read("/summary"), new.read("/exposures")) == seen
     assert repeats(upgraded) == upgraded["answers"]
+
+
+# ---- from stage 2 (S3-R10, D29) -----------------------------------------------------------
+
+STAGE_2 = HERE.parent / "stage-2"
+HERON = {"ecosystem": "heron", "package": "libz"}
+STAGE_2_QUARTER = [
+    ("feed", "/releases", {**HERON, "version": "2.0", "day": 0}, "h1"),
+    ("feed", "/releases", {**HERON, "version": "2.1", "day": 0}, "h2"),
+    ("feed", "/advisories", {"advisory_id": "H1", **HERON,
+                             "ranges": [{"introduced": None, "fixed": "2.1"}],
+                             "severity": 90, "likelihood": 10, "day": 2}, "a1"),
+    ("scanner", "/deployments/d1/scans",
+     {"day": 3, "packages": [{**HERON, "version": "2.0.0"}]}, "s1"),
+    ("ops", "/freezes", {"deployment_id": "d1", "from": 9, "until": 9, "day": 3}, "f1"),
+    ("feed", "/yanks", {**HERON, "version": "2.0.0", "day": 5}, "y1"),
+    ("ops", "/plans", {"day": 7, "slots": 1}, "p1"),
+    ("feed", "/releases", {**HERON, "version": "2.0", "day": 40}, "refused"),     # 409
+]
+
+
+def test_S3_R10_a_stage_2_export_goes_on_with_its_history_from_there(tmp_path):
+    if not (STAGE_2 / "exposure").is_dir():
+        pytest.skip("no stage-2 folder beside this one")
+    old = Service(STAGE_2, tmp_path / "stage2")
+    try:
+        assert old.call("POST", "/_test/reset", RESET)[0] == 204
+        answers = [old.post(*request) for request in STAGE_2_QUARTER]
+        assert [status for status, _ in answers] == [201, 201, 201, 200, 201, 200, 201, 409]
+        summary = old.read("/summary")
+        status, document = old.call("GET", "/_test/export")
+        assert status == 200
+    finally:
+        old.stop()
+    data = tmp_path / "stage3"
+    new = Service(HERE, data)
+    try:
+        assert new.call("POST", "/_test/import", json.loads(document))[0] == 204
+        for turn in ("imported", "restarted", "moved again"):
+            assert [new.post(*request) for request in STAGE_2_QUARTER] == answers, turn
+            assert new.read("/summary") == summary, turn
+            assert new.read("/summary?as_of=7") == summary, turn       # the day it stopped
+            status, raw = new.call("GET", "/summary?as_of=6", token="ops-token")
+            assert (status, json.loads(raw)["error"]["code"]) == (422, "validation_failed"), turn
+            if turn == "imported":
+                new.stop()
+                new = Service(HERE, data)
+            elif turn == "restarted":
+                status, again = new.call("GET", "/_test/export")
+                assert new.call("POST", "/_test/import", json.loads(again))[0] == 204
+    finally:
+        new.stop()

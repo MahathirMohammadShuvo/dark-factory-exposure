@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, quote, unquote
 
 from . import dashboard
 from .core import ApiError, Caller
-from .journal import Journal, decode, encode, export_document, read_document
+from .journal import VERSION, Journal, decode, encode, export_document, read_document
 
 SUCCESS = (200, 201)
 KEY_LIMIT = 200                      # spec §12
@@ -291,8 +291,12 @@ class App:
         document = self._object(raw)
         with self._lock:
             try:
-                lines = read_document(document)
+                lines, version = read_document(document)
                 state = self._replay(lines)
+                if version < VERSION and state.fleet is not None:
+                    # An earlier stage kept no history: the past begins where it stopped.
+                    lines = lines + [encode({"kind": "floor", "day": state.fleet.max_day})]
+                    self._set_floor(state, state.fleet.max_day)
             except Exception as error:      # anything wrong means it is not our document
                 raise _invalid("not an export of this service") from error
             self.journal.replace(lines)
@@ -311,12 +315,19 @@ class App:
                     state = State(self._from_reset(json.loads(texts[0])))
                 elif header["kind"] == "request":
                     self._replay_request(state, header, *texts)
+                elif header["kind"] == "floor":
+                    self._set_floor(state, header["day"])
                 else:
                     raise ValueError("unknown entry")
             return state
         finally:
             if collecting:
                 gc.enable()
+
+    @staticmethod
+    def _set_floor(state: State, day: int) -> None:
+        """`as_of` may not ask for a day before this one (D29)."""
+        state.fleet.history.floor = day
 
     def _replay_request(self, state: State, header: dict, body: str, response: str) -> None:
         caller = Caller(header["role"], header["team_id"])
