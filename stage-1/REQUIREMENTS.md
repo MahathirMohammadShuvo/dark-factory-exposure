@@ -76,12 +76,16 @@ below are verbatim excerpts). Status: `open` → `built` (commit) → `passed` (
 
 ## Status
 
-| Item | Status | Commit | Evidence |
+| Item | Status | Commit → merge | Evidence |
 |---|---|---|---|
-| S1-W1 | merged | e48256d → 8e2b2eb | Reviewer PASS (shell scope): unittest 23/23; image start pending W2 |
-| S1-W2 | merged | ccb6ad0/e0cfe25 → b23d700 | Reviewer PASS: contract 349/349 in container (--cpus 2); unit 195; isolated check claimed stage 1 (checks/20261219-144601-builder-b-s1-w2-merged-s1-isolated) |
-| S1-W3 | merged | 0fd4775 → fb1229a | 349 checks, all pass against W1+W2 |
-| S1-W4 | assigned | | |
-| S1-W5 | in progress (Optimizer); baseline = b23d700 | | |
-| S1-W7 | assigned (Builder B): read caches and indexes in domain.py for full-volume concurrency | | |
-| S1-W6 | assigned (Builder A): full-volume import/restart timing tool `stage-1/tools/load.py` | | |
+| S1-W1 | merged | e48256d → 8e2b2eb | Reviewer PASS (shell): unit 23/23 |
+| S1-W2 | merged | ccb6ad0/e0cfe25 → b23d700 | Reviewer PASS: contract 349/349 in container; isolated check claimed 1 |
+| S1-W3 | merged | 0fd4775 → fb1229a; e9475f0 → 7d30f11; e20dc8f → 8ca6fee | contract suite 349 checks + perf probe |
+| S1-W4 | merged | 4f6ca21 → 82ecfcb | Reviewer PASS: in-process §14 baseline = service loss (seed 101 small/default) |
+| S1-W7 | merged | 649f1c8 → 2196a09 | Reviewer PASS: 50 in flight max 0.297 s (was 1.547 s, 22/50 over) |
+| S1-W8 | merged | 34ebfab → 34b9037 | Reviewer PASS: 9,992-entry import 2.59 s |
+| S1-W6 | merged | ba21596 → 493a7ce | Reviewer PASS: export 0.34 s, import 2.59 s, kill→healthy 4.09 s |
+| S1-W5 | merged | 23781d4 → see merge | Reviewer PASS: unseen seeds 201–205 mean score default 54.2, small 33.6; audit clean; plan 0.235 s worst |
+| Stage | awaiting STAGE PASS | | |
+
+Known, not blocking: journal `_load` accepts a newline-terminated line that is corrupt mid-way and would fail at start-up instead of being cut off (needs a tear inside an fsynced line).
