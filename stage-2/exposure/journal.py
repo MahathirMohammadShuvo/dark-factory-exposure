@@ -17,6 +17,10 @@ import threading
 
 FORMAT = "exposure-journal"
 VERSION = 1
+# The longest a response waits for the disk. A written line already survives a kill of the
+# container (the operating system holds it); the fsync guards against losing the machine,
+# and a disk that stalls for hundreds of milliseconds must not take a request past its 1 s.
+PATIENCE = 0.1
 
 
 def encode(header: dict, *texts: str) -> str:
@@ -63,11 +67,12 @@ def read_document(document: dict) -> list[str]:
 
 
 class Journal:
-    """An append-only file of entries with group commit.
+    """An append-only file of entries, flushed to disk by a thread of its own.
 
     `append` and `replace` must be called by one writer at a time (the caller holds its
-    state lock). `sync` may be called from any thread: it returns once everything up to
-    the given position is on disk, and concurrent callers share one fsync.
+    state lock). `sync` may be called from any thread: it wakes the flusher and returns once
+    everything up to the given position is on disk, or after `PATIENCE` if the disk is slow.
+    Writes that arrive while a flush runs share the next one.
     """
 
     def __init__(self, path: str):
@@ -77,7 +82,11 @@ class Journal:
         self._written = 0
         self._synced = 0
         self._syncing = False
+        self._closed = False
+        self._failure: OSError | None = None
         self._cond = threading.Condition()
+        self._flusher = threading.Thread(target=self._flush_writes, daemon=True)
+        self._flusher.start()
 
     @property
     def lines(self) -> list[str]:
@@ -134,28 +143,45 @@ class Journal:
                 self._cond.notify_all()
 
     def sync(self, position: int) -> None:
-        """Wait until the writes up to `position` are on disk."""
+        """Wait, at most `PATIENCE`, until the writes up to `position` are on disk."""
         with self._cond:
-            while self._synced < position:
-                if self._syncing:
+            if self._synced < position:
+                self._cond.notify_all()
+                self._cond.wait_for(lambda: self._synced >= position or self._failure,
+                                    PATIENCE)
+            if self._failure:          # after a failed fsync nothing can be promised
+                raise OSError("the journal cannot be flushed") from self._failure
+
+    def _flush_writes(self) -> None:
+        with self._cond:
+            while not self._closed:
+                if self._synced >= self._written or self._failure:
                     self._cond.wait()
                     continue
                 self._syncing = True
                 target, fd = self._written, self._fd
                 self._cond.release()
-                done = False
+                failure = None
                 try:
                     _flush(fd)
-                    done = True
+                except OSError as error:
+                    failure = error
                 finally:
                     self._cond.acquire()
                     self._syncing = False
-                    if done:
-                        self._synced = max(self._synced, target)
-                    self._cond.notify_all()
+                if failure:
+                    self._failure = failure
+                else:
+                    self._synced = max(self._synced, target)
+                self._cond.notify_all()
 
     def close(self) -> None:
-        """Release the file."""
+        """Flush what is left and release the file."""
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+        self._flusher.join()
+        _flush(self._fd)
         os.close(self._fd)
 
     @staticmethod
