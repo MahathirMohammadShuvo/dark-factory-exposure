@@ -125,11 +125,15 @@ def _two_heron_versions_and_a_crane_one() -> Service:
     return service
 
 
-def test_S2_R13_with_a_slot_for_each_version_every_exposure_gets_its_upgrade():
+def test_S2_R13_three_slots_hold_the_upgrades_of_two_heron_versions_and_a_crane_one():
+    """Rule 4 binds only below `slots`: a plan of fewer than three slots must have every
+    upgrade that closes something, and one of three slots may stop there."""
     upgrades = make_plan(_two_heron_versions_and_a_crane_one(), 0, 3)
-    assert sorted((u["deployment_id"], u["ecosystem"]) for u in upgrades) == [
-        ("d1", "heron"), ("d2", "crane"), ("d2", "heron"), ("d3", "heron"), ("d4", "heron")]
+    every = {("d1", "heron"), ("d2", "crane"), ("d2", "heron"), ("d3", "heron"), ("d4", "heron")}
+    upgraded = {(u["deployment_id"], u["ecosystem"]) for u in upgrades}
+    assert upgraded <= every and len(upgraded) == len(upgrades)
     assert slots_taken(upgrades) <= 3
+    assert slots_taken(upgrades) == 3 or upgraded == every
 
 
 @pytest.mark.parametrize("slots", [0, 1, 2])
