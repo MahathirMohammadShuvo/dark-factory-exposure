@@ -30,17 +30,11 @@ def decode(line: str) -> tuple[dict, list[str]]:
     return json.loads(header), texts
 
 
-def _seal(lines: list[str]):
-    """The running digest of a journal's lines."""
-    seal = hashlib.sha256()
+def _add(seal, lines: list[str]) -> None:
+    """Extend the running digest of a journal by `lines`."""
     for line in lines:
-        _add(seal, line)
-    return seal
-
-
-def _add(seal, line: str) -> None:
-    seal.update(line.encode("ascii"))
-    seal.update(b"\n")
+        seal.update(line.encode("ascii"))
+        seal.update(b"\n")
 
 
 def export_document(quoted: list[str], digest: str) -> str:
@@ -59,7 +53,11 @@ def read_document(document: dict) -> list[str]:
     lines = document["entries"]
     if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
         raise ValueError("bad entries")
-    if document["digest"] != _seal(lines).hexdigest():  # non-ASCII: a ValueError too
+    if any("\n" in line for line in lines):
+        raise ValueError("an entry is one line")
+    seal = hashlib.sha256()
+    _add(seal, lines)                             # non-ASCII is a ValueError too
+    if document["digest"] != seal.hexdigest():
         raise ValueError("digest mismatch")
     return lines
 
@@ -87,14 +85,17 @@ class Journal:
         return list(self._lines)
 
     def _keep(self, lines: list[str]) -> None:
-        # Each line is encoded and digested once, so that an export only has to join them.
         self._lines = list(lines)
-        self._quoted = [json.dumps(line) for line in lines]
-        self._digest = _seal(lines)
+        self._quoted: list[str] = []        # lines as JSON strings, filled in by `snapshot`
+        self._seal = hashlib.sha256()       # over the lines quoted so far
 
     def snapshot(self) -> tuple[list[str], str]:
-        """What `export_document` needs, as of now. Cheap: nothing is encoded here."""
-        return list(self._quoted), self._digest.copy().hexdigest()
+        """What `export_document` needs, as of now. Each line is encoded and digested once,
+        by the first snapshot to include it, so writes, restarts and imports do not pay."""
+        fresh = self._lines[len(self._quoted):]
+        self._quoted.extend(map(json.dumps, fresh))
+        _add(self._seal, fresh)
+        return list(self._quoted), self._seal.copy().hexdigest()
 
     @property
     def position(self) -> int:
@@ -105,8 +106,6 @@ class Journal:
         """Write one entry. It is durable only after `sync(position)`."""
         self._write(self._fd, (line + "\n").encode("ascii"))
         self._lines.append(line)
-        self._quoted.append(json.dumps(line))
-        _add(self._digest, line)
         with self._cond:
             self._written += 1
 
