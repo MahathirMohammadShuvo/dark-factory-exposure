@@ -49,7 +49,8 @@ class Model:
                         "package": ad["package"],
                         "version": self.deps[d]["running"][(ad["eco"], ad["package"])],
                         "via": [ad["package"]], "opened_day": opened, "fix_by": fb,
-                        "exploited": ad["exploited"] is not None, "overdue": self.day > fb})
+                        "exploited": ad["exploited"] is not None, "overdue": self.day > fb,
+                        "accepted_until": None})
         return out
 
     def summary(self):
