@@ -24,7 +24,7 @@ def test_non_string_version(svc, version):
 @pytest.mark.parametrize("version", GOOD_VERSIONS)
 def test_good_version(svc, version):
     got = ok(svc.feed.post("/releases", {"package": "libz", "version": version, "day": 0}), 201)
-    assert got == {"release": {"package": "libz", "version": version, "day": 0}}
+    assert got == {"release": {"ecosystem": "plain", "package": "libz", "version": version, "day": 0}}
 
 
 @pytest.mark.parametrize("version", ["1.0", "01.0.0", "1.0.0-rc1"])

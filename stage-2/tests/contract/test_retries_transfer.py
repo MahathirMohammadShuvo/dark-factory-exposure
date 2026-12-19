@@ -14,7 +14,7 @@ REL = {"package": "libz", "version": "1.0.0", "day": 0}
 def test_repeat_success_returns_same_and_changes_nothing(svc):
     a = svc.feed.post("/releases", REL, key="k1")
     b = svc.feed.post("/releases", REL, key="k1")
-    assert (a.status_code, a.json()) == (b.status_code, b.json()) == (201, {"release": REL})
+    assert (a.status_code, a.json()) == (b.status_code, b.json()) == (201, {"release": {"ecosystem": "plain", **REL}})
     err(svc.feed.post("/releases", REL), 409, "already_released")
 
 
@@ -51,7 +51,7 @@ def test_key_reuse_other_body_or_path(svc):
         409, "idempotency_key_reuse")
     err(svc.ops.get("/advisories/A1"), 404, "not_found")
     # the first response is still what a repeat gets
-    assert ok(svc.feed.post("/releases", REL, key="k"), 201) == {"release": REL}
+    assert ok(svc.feed.post("/releases", REL, key="k"), 201) == {"release": {"ecosystem": "plain", **REL}}
 
 
 def test_same_body_different_key_order_is_same_body(svc):
@@ -234,7 +234,7 @@ def test_last_response_survives_kill(svc, restart):
     ok(svc.feed.post("/releases", REL, key="last"), 201)
     restart()
     err(svc.feed.post("/releases", REL), 409, "already_released")
-    assert ok(svc.feed.post("/releases", REL, key="last"), 201) == {"release": REL}
+    assert ok(svc.feed.post("/releases", REL, key="last"), 201) == {"release": {"ecosystem": "plain", **REL}}
 
 
 # ---- §2 data volume ----------------------------------------------------------------------
