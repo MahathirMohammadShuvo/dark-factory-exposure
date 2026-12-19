@@ -55,7 +55,12 @@ def test_stage3_export_imports_and_continues(stage3, svc):
     ok(svc.scanner.post("/deployments/d1/scans", {"day": 6, "packages": []}))
 
     ok(svc.feed.post("/releases", {"package": "other", "version": "1.0.0", "day": 9}), 201)
-    err(svc.ops.get("/summary", params={"as_of": 5}), 422, "validation_failed")
+    # a stage-3 document carries its history, so `as_of` may go below its highest day; only
+    # `known` (and late scans) have the floor (stage 4 "Upgrades")
+    assert ok(svc.ops.get("/summary", params={"as_of": 5}))["day"] == 5
+    err(svc.ops.get("/summary", params={"as_of": 5, "known": 5}), 422, "validation_failed")
+    err(svc.ops.get("/exposures", params={"as_of": 2, "known": 5}), 422, "validation_failed")
+    ok(svc.ops.get("/summary", params={"as_of": 5, "known": 6}))
     ok(svc.ops.get("/summary", params={"as_of": 6, "known": 6}))
     err(svc.scanner.post("/deployments/d2/scans", {"day": 5, "packages": []}), 409, "stale_time")
     # the quarter continues with stage-4 requests
