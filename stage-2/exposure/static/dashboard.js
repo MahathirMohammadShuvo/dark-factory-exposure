@@ -139,7 +139,7 @@
     token = null;
     rows.replaceChildren();
     hide(fleet, intro);
-    readFleet(tokenInput.value.trim());
+    readFleet(tokenInput.value);
   });
 
   byId("refresh").addEventListener("click", () => {

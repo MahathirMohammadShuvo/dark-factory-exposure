@@ -197,6 +197,15 @@ def test_S2_R20_any_other_token_shows_only_the_error(page, token):
     assert not page.locator(tid("dashboard-error")).is_visible()
 
 
+def test_S2_R20_the_token_is_sent_as_typed(page, service):
+    service[0]._state.fleet.tokens[" spaced  ops"] = Caller("ops")
+    open_with(page, " spaced  ops")
+    assert shown(page, "summary-day") == "41"
+    asked = len(page.asked)
+    open_with(page, "")                      # nothing to send: said without a request
+    assert page.locator(tid("dashboard-error")).is_visible() and len(page.asked) == asked
+
+
 def test_S2_R20_the_filter_and_refresh_keep_token_and_ecosystem(page, service):
     fleet = service[0]._state.fleet
     open_with(page, "ops")
