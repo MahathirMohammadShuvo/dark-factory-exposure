@@ -4,7 +4,7 @@ can be compared over many seeds. It does not audit a service: `measure.py` does 
 
     python lab.py --planner current --seeds 1-5 --profiles default,scarce --jobs 2
 
-A planner is `baseline` (stage-2 "A starting policy"), `current` (the service's `exposure.planner`) or the name of
+A planner is `baseline` (stage-3 "A starting policy"), `current` (the service's `exposure.planner`) or the name of
 a module in `tools/policies/`, with optional `@name=value,...` parameters; each provides
 `plan(fleet, day, slots)`. `--service` names the
 folder that holds the `exposure` package (default: the stage folder this file sits in).
