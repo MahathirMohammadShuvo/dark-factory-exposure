@@ -75,3 +75,19 @@ move the fix-by day of an exposure already open."
 **Decision.** A path no route matches, or a method a path does not support, is
 `404 not_found` with the error envelope.
 **Why.** The spec defines no other code; "An unknown id in a path is `404 not_found`".
+
+## D2a Reset and import replace the journal (refines D2, proposed by Builder A)
+**Decision.** A reset or an import atomically replaces the journal file (write a new file,
+fsync, rename) instead of appending. The journal is therefore always the last reset or import
+followed by the recorded requests, which are exactly the export's entries.
+**Why.** "`POST /_test/reset` replaces all state"; the export must hold "the completed responses
+of §12" and nothing from before the reset.
+
+## D8 Replay restores plans, it does not recompute them (proposed by Builder A)
+**Decision.** When the journal or an import is replayed, the server passes the first response
+in `args["replay"]`. The `/plans` handler then restores the recorded plan's upgrades and does
+not call the planner. Every other handler re-applies its request as usual.
+**Why.** "every response the service has sent stays true after it" and "After an import, the
+service behaves as the exporting one would have" — a plan already given must stay exactly as it
+was, even if the planner later changes or is slow; replay must also fit "Start to first healthy
+response 60 s" and the 10 s import limit.
