@@ -227,6 +227,12 @@ class App:
         fingerprint = (route.method, path, is_raw, canonical)
         key_ok = key is not None and 1 <= len(key) <= KEY_LIMIT
         slot = (caller.scope, key)
+        # A repeat of an answered request gets that answer before anything else looks at it:
+        # an identical request cannot have failed an earlier step the first time, and the
+        # answer may be one an earlier stage gave, which is repeated exactly as it was.
+        record = state.records.get(slot) if key_ok else None
+        if record is not None and record.fingerprint == fingerprint:
+            return Reply(record.status, record.response.encode("utf-8"), self.journal.position)
         try:
             route.check_path(state.fleet, caller, params)
             if not isinstance(body, dict):
@@ -234,13 +240,9 @@ class App:
             args = route.parse(body, query)
             if not key_ok:
                 raise _invalid("an Idempotency-Key of 1 to 200 characters is required")
-            record = state.records.get(slot)
-            if record is not None:
-                if record.fingerprint != fingerprint:
-                    raise ApiError(409, "idempotency_key_reuse",
-                                   "this key was used for a different request")
-                return Reply(record.status, record.response.encode("utf-8"),
-                             self.journal.position)
+            if record is not None:      # another body or path: §4 checks those first
+                raise ApiError(409, "idempotency_key_reuse",
+                               "this key was used for a different request")
             day = args.get("day")
             if day is not None and day < state.fleet.max_day:
                 raise ApiError(409, "stale_time", "the day is before one already accepted")
