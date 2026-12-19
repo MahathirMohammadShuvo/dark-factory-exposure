@@ -1,4 +1,5 @@
-"""Every endpoint of spec §5–§11: who may call it, how its input is read, what it does.
+"""Every endpoint of spec §5–§11 and stage 2: who may call it, how its input is read, what it
+does.
 
 The HTTP shell runs the check order of §4: token, role, `check_path`, `parse`, repeated key,
 `stale_time`, then `handle`, which makes the state checks and the change.
@@ -11,21 +12,22 @@ from typing import Callable
 
 from . import planner
 from .core import ApiError, Caller
-from .domain import (Fleet, check_fields, check_id, check_integer, check_list, check_token,
-                     check_windows, invalid)
-from .versions import format_version, is_id, is_package_name, parse_version
+from .domain import (Fleet, Package, Version, check_fields, check_id, check_integer,
+                     check_list, check_token, check_windows, invalid)
+from .versions import ECOSYSTEMS, is_id, is_package_name, order
 
 FEED = frozenset({"feed"})
 SCANNER = frozenset({"scanner"})
 OPS = frozenset({"ops"})
-READERS = frozenset({"ops", "team"})
+OPS_OR_TEAM = frozenset({"ops", "team"})
 
 DEFAULT_LIMIT = 100  # spec §9
 MOST_LIMIT = 500
 MOST_RANGES = 10  # spec §7
 MOST_SLOTS = 1000  # spec §10
 _DIGITS = re.compile(r"[0-9]{1,20}")
-_SCAN_ROW = frozenset({"package", "version"})
+_SCAN_ROWS = (frozenset({"package", "version"}),
+              frozenset({"ecosystem", "package", "version"}))
 
 
 @dataclass(frozen=True)
@@ -59,29 +61,36 @@ def _day(body: dict) -> int:
     return check_integer(body["day"], "day", 0)
 
 
-def _package(value: object) -> str:
-    if not is_package_name(value):
-        raise invalid("package is not a valid name")
+def _ecosystem(obj: dict) -> str:
+    """The ecosystem a body or a row names; without the field it is `plain`."""
+    value = obj.get("ecosystem", "plain")
+    if value not in ECOSYSTEMS:
+        raise invalid("ecosystem is one of " + ", ".join(ECOSYSTEMS))
     return value
 
 
-def _version(value: object, name: str = "version"):
-    version = parse_version(value)
-    if version is None:
-        raise invalid(f"{name} is not a version")
-    return version
+def _package(obj: dict) -> Package:
+    ecosystem = _ecosystem(obj)
+    if not is_package_name(obj["package"]):
+        raise invalid("package is not a valid name")
+    return ecosystem, obj["package"]
 
 
-def _ranges(value: object) -> tuple:
+def _version(ecosystem: str, value: object) -> Version:
+    """`order` refuses, with 422, anything that is not a version of the ecosystem."""
+    return Version(order(ecosystem, value), value)
+
+
+def _ranges(ecosystem: str, value: object) -> tuple:
     rows = check_list(value, "ranges")
     if not 1 <= len(rows) <= MOST_RANGES:
         raise invalid(f"ranges holds 1 to {MOST_RANGES} ranges")
     ranges = []
     for row in rows:
         check_fields(row, ("introduced", "fixed"), what="a range")
-        low = None if row["introduced"] is None else _version(row["introduced"], "introduced")
-        high = None if row["fixed"] is None else _version(row["fixed"], "fixed")
-        if low is not None and high is not None and not low < high:
+        low = None if row["introduced"] is None else _version(ecosystem, row["introduced"])
+        high = None if row["fixed"] is None else _version(ecosystem, row["fixed"])
+        if low is not None and high is not None and not low.key < high.key:
             raise invalid("introduced must be older than fixed")
         ranges.append((low, high))
     return tuple(ranges)
@@ -109,16 +118,20 @@ def parse_token(body: dict, query: dict) -> dict:
 
 
 def parse_release(body: dict, query: dict) -> dict:
-    check_fields(body, ("package", "version", "day"))
-    return {"package": _package(body["package"]), "version": _version(body["version"]),
+    """A release, or a yank, which names one the same way."""
+    check_fields(body, ("package", "version", "day"), ("ecosystem",))
+    package = _package(body)
+    return {"package": package, "version": _version(package[0], body["version"]),
             "day": _day(body)}
 
 
 def parse_advisory(body: dict, query: dict) -> dict:
-    check_fields(body, ("advisory_id", "package", "ranges", "severity", "likelihood", "day"))
+    check_fields(body, ("advisory_id", "package", "ranges", "severity", "likelihood", "day"),
+                 ("ecosystem",))
+    package = _package(body)
     return {"advisory_id": check_id(body["advisory_id"], "advisory_id"),
-            "package": _package(body["package"]),
-            "ranges": _ranges(body["ranges"]),
+            "package": package,
+            "ranges": _ranges(package[0], body["ranges"]),
             "severity": check_integer(body["severity"], "severity", 0, 100),
             "likelihood": check_integer(body["likelihood"], "likelihood", 0, 1000),
             "day": _day(body)}
@@ -134,12 +147,12 @@ def parse_scan(body: dict, query: dict) -> dict:
     packages = {}
     for row in check_list(body["packages"], "packages"):
         # Scans are most of a journal: a well-formed row skips the field-by-field check.
-        if not (isinstance(row, dict) and row.keys() == _SCAN_ROW):
-            check_fields(row, ("package", "version"), what="a package")
-        package = _package(row["package"])
+        if not (isinstance(row, dict) and row.keys() in _SCAN_ROWS):
+            check_fields(row, ("package", "version"), ("ecosystem",), what="a package")
+        package = _package(row)
         if package in packages:
             raise invalid("a package is listed twice")
-        packages[package] = _version(row["version"])
+        packages[package] = _version(package[0], row["version"])
     return {"packages": packages, "day": _day(body)}
 
 
@@ -160,8 +173,22 @@ def parse_plan(body: dict, query: dict) -> dict:
     return {"slots": check_integer(body["slots"], "slots", 0, MOST_SLOTS), "day": _day(body)}
 
 
+def parse_freeze(body: dict, query: dict) -> dict:
+    check_fields(body, ("deployment_id", "from", "until", "day"))
+    day = _day(body)
+    start = check_integer(body["from"], "from", 0)
+    until = check_integer(body["until"], "until", 0)
+    if start < day:
+        raise invalid("from must be day or later")
+    if until < start:
+        raise invalid("until must be from or later")
+    return {"deployment_id": check_id(body["deployment_id"], "deployment_id"),
+            "from": start, "until": until, "day": day}
+
+
 def parse_exposures(body: dict, query: dict) -> dict:
-    args: dict = {"deployment_id": None, "after": None, "limit": DEFAULT_LIMIT}
+    args: dict = {"deployment_id": None, "after": None, "limit": DEFAULT_LIMIT,
+                  "ecosystem": None}
     for name, values in query.items():
         if name not in args:
             raise invalid(f"unknown query parameter {name!r}")
@@ -177,6 +204,10 @@ def parse_exposures(body: dict, query: dict) -> dict:
             if len(parts) != 2 or not all(is_id(part) for part in parts):
                 raise invalid("after is <deployment_id>/<advisory_id>")
             args["after"] = (parts[0], parts[1])
+        elif name == "ecosystem":
+            if value not in ECOSYSTEMS:
+                raise invalid("ecosystem is one of " + ", ".join(ECOSYSTEMS))
+            args["ecosystem"] = value
         else:
             args["deployment_id"] = value
     return args
@@ -191,10 +222,25 @@ def give_token(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[
     return 200, {"token": {**named, "day": args["day"]}}
 
 
+def _release_record(package: Package, version: Version, day: int) -> dict:
+    return {"ecosystem": package[0], "package": package[1], "version": version.text, "day": day}
+
+
 def release(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[int, dict]:
     fleet.release(args["package"], args["version"])
-    return 201, {"release": {"package": args["package"],
-                             "version": format_version(args["version"]), "day": args["day"]}}
+    return 201, {"release": _release_record(args["package"], args["version"], args["day"])}
+
+
+def yank(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[int, dict]:
+    released = fleet.yank(args["package"], args["version"])
+    return 200, {"yank": _release_record(args["package"], released, args["day"])}
+
+
+def freeze(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[int, dict]:
+    fleet.freeze(args["deployment_id"], caller.team_id if caller.role == "team" else None,
+                 args["from"], args["until"])
+    return 201, {"freeze": {name: args[name]
+                            for name in ("deployment_id", "from", "until", "day")}}
 
 
 def publish(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[int, dict]:
@@ -230,7 +276,7 @@ def change(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[int,
 def read_exposures(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[int, dict]:
     rows, has_more = fleet.exposures_page(
         caller.team_id if caller.role == "team" else None,
-        args["deployment_id"], args["after"], args["limit"])
+        args["deployment_id"], args["after"], args["limit"], args["ecosystem"])
     return 200, {"exposures": rows, "has_more": has_more}
 
 
@@ -239,7 +285,9 @@ def make_plan(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[i
     if day in fleet.plans:
         raise ApiError(409, "already_planned", f"day {day} already has a plan")
     if "replay" in args:  # a restart or an import: restore the plan already given (D8)
-        upgrades = [dict(upgrade) for upgrade in args["replay"]["plan"]["upgrades"]]
+        # A plan given by the stage-1 service names no ecosystem: its packages are plain.
+        upgrades = [{"ecosystem": "plain", **upgrade}
+                    for upgrade in args["replay"]["plan"]["upgrades"]]
     else:
         upgrades = planner.plan(fleet, day, slots)
     fleet.plans[day] = upgrades
@@ -254,6 +302,8 @@ def read_summary(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tupl
 ROUTES: list[Route] = [
     Route("POST", "/tokens", OPS, True, no_ids, parse_token, give_token),
     Route("POST", "/releases", FEED, True, no_ids, parse_release, release),
+    Route("POST", "/yanks", FEED, True, no_ids, parse_release, yank),
+    Route("POST", "/freezes", OPS_OR_TEAM, True, no_ids, parse_freeze, freeze),
     Route("POST", "/advisories", FEED, True, no_ids, parse_advisory, publish),
     Route("POST", "/advisories/{advisory_id}/exploited", FEED, True, known_advisory, parse_day,
           flag_exploited),
@@ -261,11 +311,11 @@ ROUTES: list[Route] = [
           read_advisory),
     Route("POST", "/deployments/{deployment_id}/scans", SCANNER, True, known_deployment,
           parse_scan, scan),
-    Route("GET", "/deployments/{deployment_id}", READERS, False, known_deployment, no_query,
+    Route("GET", "/deployments/{deployment_id}", OPS_OR_TEAM, False, known_deployment, no_query,
           read_deployment),
     Route("POST", "/deployments/{deployment_id}/changes", OPS, True, known_deployment,
           parse_change, change),
-    Route("GET", "/exposures", READERS, False, no_ids, parse_exposures, read_exposures),
+    Route("GET", "/exposures", OPS_OR_TEAM, False, no_ids, parse_exposures, read_exposures),
     Route("POST", "/plans", OPS, True, no_ids, parse_plan, make_plan),
     Route("GET", "/summary", OPS, False, no_ids, no_query, read_summary),
 ]
