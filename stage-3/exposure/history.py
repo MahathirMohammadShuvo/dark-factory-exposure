@@ -101,12 +101,18 @@ class History:
         for advisory_id in [a for a, opening in past.open.items()
                             if now.get(a) is not opening.exposure]:
             past.open.pop(advisory_id).closed = day
+        states: dict = {}            # package -> (version text, via), read once per package
         for advisory_id, exposure in now.items():
             opening = past.open.get(advisory_id)
             if opening is None:
                 self._open(past, deployment, day, advisories[advisory_id], exposure)
-            else:
-                opening.state.set(day, self._state(deployment, opening.advisory))
+                continue
+            package = opening.advisory.package
+            state = states.get(package)
+            if state is None:
+                state = states[package] = self._state(deployment, package)
+            if opening.state.values[-1] != state:
+                opening.state.set(day, state)
 
     def opened(self, deployment, day: int, advisory) -> None:
         """Note that `advisory`, published on `day`, opened an exposure on `deployment`."""
@@ -122,7 +128,7 @@ class History:
     def _open(self, past: _Past, deployment, day: int, advisory, exposure) -> None:
         advisory_id = advisory.advisory_id
         opening = _Opening(advisory, exposure, day)
-        opening.state.set(day, self._state(deployment, advisory))
+        opening.state.set(day, self._state(deployment, advisory.package))
         openings = past.openings.get(advisory_id)
         if openings is None:
             openings = past.openings[advisory_id] = []
@@ -131,8 +137,7 @@ class History:
         past.all.append(opening)
         past.open[advisory_id] = opening
 
-    def _state(self, deployment, advisory) -> tuple:
-        package = advisory.package
+    def _state(self, deployment, package: tuple) -> tuple:
         return self._one((deployment.packages[package].text,
                           tuple(deployment.via.get(package, ()))))
 
