@@ -30,6 +30,7 @@ package, release and deployment_id.
 """
 from __future__ import annotations
 
+import gc
 import heapq
 
 from .bundles import Package, Site
@@ -44,11 +45,11 @@ LONGEST_WAIT = 14   # days a deployment can be waited for, windows and freezes t
 LARGEST_BUNDLE = 30  # upgrades of one deployment looked for in one search
 MOST_KNOWN = 4      # sets remembered for a release, to try on other deployments
 MOST_REFUSED = 4    # releases that no set can reach before an exposed package is left alone
-ALLOWANCE = 1500    # sets the ranking's searches look at between them
+ALLOWANCE = 800     # sets the ranking's searches look at between them
 TOGETHER_ALLOWANCE = 3000  # and the joint searches before the exhaustive ones of rule 4
 # D32: what the exhaustive searches of tangles larger than `bundles.SEARCHED_IN_FULL` packages
 # may look at between them in one plan. Smaller ones are never cut short.
-LARGE_TANGLE_ALLOWANCE = 12000
+LARGE_TANGLE_ALLOWANCE = 6000
 OWN_SLOT = "plain"  # the ecosystem whose upgrades never share a slot
 
 
@@ -479,6 +480,18 @@ def plan(fleet: Fleet, day: int, slots: int) -> list[dict]:
     them. Changes nothing."""
     if slots <= 0:
         return []
+    # A plan allocates a great many short-lived objects and no reference cycles; collecting in
+    # the middle of one only walks the whole fleet again and again while requests wait.
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        return _plan(fleet, day, slots)
+    finally:
+        if collecting:
+            gc.enable()
+
+
+def _plan(fleet: Fleet, day: int, slots: int) -> list[dict]:
     planner = Planner(fleet, day, slots)
     planner.closing()
     planner.riders()
