@@ -242,3 +242,10 @@ dated `version`/`via`. Builder B's domain calls its recorder at every mutation w
 method names are agreed between the two builders in the room and posted before either merges.
 "End of day d" means after every request with `day ≤ d`; an exposure is shown when it opened on
 or before d and had not closed by the end of d.
+
+## D31 Deployment views are replaced, never edited in place (Reviewer note on S3-W6)
+`domain.py` replaces a deployment's `packages` and `via` dicts on every change and never
+mutates them in place; `history.py` finds what changed by comparing the previous dicts with the
+new ones. Any later change to `domain.py` must keep this invariant (and keep its tests).
+**Why.** "with the `version` and `via` they had then" — the past must be exact, and the
+recorder's change detection depends on it.
