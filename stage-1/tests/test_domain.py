@@ -1,5 +1,6 @@
 """The rules of spec §1 and §3–§11, through the route table."""
 import copy
+import random
 
 import pytest
 
@@ -507,3 +508,78 @@ def test_S1_R36_a_replayed_plan_is_restored_not_decided_again():
     status, answer = route.handle(service.fleet, Caller("ops"), {}, args)
     assert (status, answer["plan"]["upgrades"]) == (201, [given])
     assert service.fleet.plans == {0: [given]}
+
+
+def test_S1_R32_the_summary_equals_the_sum_over_the_open_exposures():
+    """Random scans, advisories, flags and criticality changes: the summary stays the sum of
+    what is listed."""
+    rng = random.Random(7)
+    service = Service(*[(f"d{i}", "t1", rng.randint(1, 5), [0]) for i in range(6)])
+    versions = ["1.0.0", "1.1.0", "1.2.0", "1.3.0"]
+    for name in ("liba", "libb"):
+        for version in versions:
+            service.release(version, package=name)
+    fleet, day, advisories = service.fleet, 0, []
+    for step in range(600):
+        day += rng.choice((0, 0, 0, 1, 9))
+        action = rng.choice(("scan", "scan", "advise", "flag", "change", "release"))
+        if action == "scan":
+            names = rng.sample(["liba", "libb"], rng.randint(0, 2))
+            service.scan(f"d{rng.randrange(6)}", day=day,
+                         **{name: rng.choice(versions) for name in names})
+        elif action == "advise":
+            low, high = sorted(rng.sample(range(4), 2))
+            advisories.append(f"A{step}")
+            service.advise(f"A{step}", package=rng.choice(("liba", "libb")), day=day,
+                           severity=rng.randint(0, 100), ranges=[(versions[low], versions[high])])
+        elif action == "flag" and advisories:
+            service.call(FEED, "POST", f"/advisories/{rng.choice(advisories)}/exploited",
+                         {"day": day})
+        elif action == "change":
+            service.ok(OPS, "POST", f"/deployments/d{rng.randrange(6)}/changes",
+                       {"day": day, "criticality": rng.randint(1, 5)})
+        else:
+            service.release(f"2.0.{step}", package="libc", day=day)
+        rows, has_more = fleet.exposures_page(None, None, None, 500)
+        assert not has_more
+        assert service.summary() == {
+            "day": fleet.max_day,
+            "open_exposures": len(rows),
+            "overdue": sum(row["overdue"] for row in rows),
+            "exploited_open": sum(row["exploited"] for row in rows),
+            "risk": sum(weight(fleet.deployments[row["deployment_id"]].criticality,
+                               fleet.advisories[row["advisory_id"]].severity,
+                               fleet.advisories[row["advisory_id"]].exploited_day,
+                               fleet.max_day, row["fix_by"]) for row in rows)}, step
+
+
+def test_S1_R3_deployments_in_window_follows_changes():
+    service = Service()
+    fleet = service.fleet
+
+    def ids(day):
+        return [deployment.deployment_id for deployment in fleet.deployments_in_window(day)]
+
+    assert (ids(0), ids(3), ids(8)) == (["d1", "d2", "d3"], ["d2", "d3"], ["d3"])
+    service.ok(OPS, "POST", "/deployments/d1/changes", {"day": 0, "windows": [3]})
+    assert (ids(0), ids(10)) == (["d2", "d3"], ["d1", "d2", "d3"])
+
+
+def test_S1_R27_the_grouping_by_package_follows_the_open_exposures():
+    service = with_libz(Service())
+    service.release("1.0.0", package="liba")
+    service.advise("A2")
+    service.advise("B1", package="liba", ranges=[(None, None)])
+    deployment = service.fleet.deployments["d1"]
+
+    def groups():
+        return {package: sorted(group) for package, group in
+                deployment.exposures_by_package.items()}
+
+    service.scan("d1", libz="1.0.0", liba="1.0.0")
+    assert groups() == {"libz": ["A1", "A2"], "liba": ["B1"]}
+    assert deployment.exposures_by_package["libz"]["A1"] == deployment.exposures["A1"]
+    service.scan("d1", liba="1.0.0")
+    assert groups() == {"liba": ["B1"]}
+    service.scan("d1")
+    assert groups() == {}
