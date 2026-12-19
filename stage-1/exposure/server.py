@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import sys
 import threading
 import traceback
 from dataclasses import dataclass
@@ -395,5 +396,5 @@ class Server(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         """A client that goes away is not news."""
-        if not isinstance(__import__("sys").exc_info()[1], (ConnectionError, TimeoutError)):
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
             super().handle_error(request, client_address)
