@@ -24,6 +24,18 @@ docker build -t exposure-stage-1 . && docker run --rm -e PORT=8080 -p 8080:8080 
 
 ## Tests
 
+The tests need `pytest` and `httpx` on the machine that runs them (they are not in the image,
+and the service does not use them). Run both commands in this folder:
+
 ```sh
-python -m unittest discover -s tests
+python -m pip install pytest httpx
+
+# unit and service tests: they start what they need
+python -m pytest tests --ignore=tests/contract -p no:cacheprovider
+
+# black-box contract checks: against a running service (see above)
+python -m pytest tests/contract -p no:cacheprovider --base-url http://127.0.0.1:8080
 ```
+
+`python tools/load.py` builds the image, fills it to the full data volume and times import,
+export, restart and every request against their limits (needs Docker; takes some minutes).
