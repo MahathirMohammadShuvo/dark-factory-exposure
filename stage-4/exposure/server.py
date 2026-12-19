@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote
 
-from . import dashboard
+from . import dashboard, routes_extra
 from .core import ApiError, Caller
 from .journal import VERSION, Journal, decode, encode, export_document, read_document
 
@@ -146,7 +146,8 @@ class App:
     def __init__(self, routes, fleet_from_reset, journal: Journal):
         self.journal = journal
         self._from_reset = fleet_from_reset
-        self._routes = [(route, route.pattern.split("/")) for route in routes]
+        self._routes = [(route, route.pattern.split("/"))
+                        for route in (*routes, *routes_extra.ROUTES)]
         self._lock = threading.Lock()
         self._state = self._replay(journal.lines)
 
