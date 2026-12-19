@@ -183,3 +183,12 @@ gives the same answer D4 gave (the same path and body fail or pass the same way)
 import from stage 1 it keeps a stage-1 refusal from being reworded by stage-2 rules.
 **Why.** "A response completed before the export is repeated exactly as it was"; §12 "returns
 the first response again, status and body".
+
+## D23 Durability point is the OS write; fsync waits are capped (refines D2; Builder A, S2-W8)
+Each journal line is written to the operating system before the response is sent; a flusher
+thread fsyncs, and a response waits for that fsync at most 100 ms.
+**Why.** §2: "State survives a restart of the container, including one that gives the process
+no chance to shut down" — a killed process's written data survives in the kernel, so a
+container kill or restart loses nothing. Measured fsync stalls of 150–280 ms risked the 1 s
+per-request limit, and one late answer breaks a whole quarter. Only a whole-machine power loss
+during a stall could drop a line, which the spec's restart model does not include.
