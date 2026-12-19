@@ -26,6 +26,8 @@ from cutil import FEED, OPS, SCANNER, Caller, do_reset, fleet_body, team_token  
 
 def pytest_addoption(parser):
     parser.addoption("--base-url", default=os.environ.get("EXPOSURE_URL", "http://127.0.0.1:8080"))
+    parser.addoption("--stage1-url", default=None,
+                     help="a running stage-1 service, for the stage-1 import checks")
 
 
 @pytest.fixture(scope="session")
