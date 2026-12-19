@@ -52,7 +52,7 @@ button.secondary { background: transparent; color: var(--accent); }
 .toolbar { display: flex; flex-wrap: wrap; gap: .5rem .75rem; align-items: center; margin-bottom: .75rem; }
 .row {
   display: grid; gap: .25rem .75rem; align-items: center; padding: .55rem .25rem;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1fr) 6rem 6.5rem;
+  grid-template-columns: minmax(0, .8fr) minmax(0, .8fr) minmax(0, 1.2fr) minmax(0, 2.4fr) minmax(0, 1fr) 5rem 6.5rem;
   border-bottom: 1px solid var(--line);
 }
 .row > * { overflow-wrap: anywhere; min-width: 0; }
@@ -66,7 +66,7 @@ button.secondary { background: transparent; color: var(--accent); }
 .empty { padding: 1.5rem .25rem; text-align: center; }
 .more { padding-top: .75rem; font-size: .85rem; }
 
-@media (max-width: 720px) {
+@media (max-width: 900px) {
   .head { display: none; }
   .row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border: 1px solid var(--line);
@@ -78,6 +78,7 @@ button.secondary { background: transparent; color: var(--accent); }
     font-size: .75rem; font-weight: 600;
   }
   .badge { align-self: end; }
+  .row > [data-label="Brought in by"] { grid-column: 1 / -1; }   /* a list: the whole card */
   .row > .badge::before { content: none; }
   .toolbar h2 { flex: 1 0 100%; }
   .toolbar select { flex: 1; min-width: 0; }
