@@ -1,248 +1,253 @@
-"""Reading the past (S3-R7 to R9, D30), checked against a model that keeps a full copy of the
-fleet at the end of every day."""
-import copy
+"""Reading a day as it is known, now or at an earlier day (stage 3 "Reading the past", stage 4
+"Exposures over time", "Late scans", "Reading what was known"; D34 to D40).
+
+Random requests - releases with requirements, publications, amendments, withdrawals, flags
+with `since`, scans up to 14 days late, changes and acceptances - go through the routes. A
+model that keeps only the accepted requests then works every reading out from the words of
+the spec: take the requests known by day k, in the order of their moments, up to day d.
+"""
 import random
-import time
-from dataclasses import dataclass
-from typing import NamedTuple
 
 import pytest
 
-from exposure.domain import weight
-from exposure.history import History
+from test_domain_support import FEED, OPS, SCANNER, Service
+
+EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
+DEPLOYMENTS = ("d1", "d2", "d3")
+NAMES = ("app", "liba", "libb", "libc")
+VERSIONS = ("1.0.0", "2.0.0", "3.0.0")
 
 
-class Version(NamedTuple):
-    text: str
+def days_to_fix(severity: int) -> int:
+    return 7 if severity >= 90 else 30 if severity >= 70 else 90 if severity >= 40 else 180
 
 
-class Exposure:
-    def __init__(self, opened_day, fix_by, package=("plain", "p")):
-        self.opened_day, self.fix_by, self.package = opened_day, fix_by, package
+class Log:
+    """The accepted requests, each with its day, its place in line and its record day."""
 
+    def __init__(self, service: Service):
+        self.service = service
+        self.entries: list[tuple] = []  # (day, seq, record, kind, data)
+        self.highest = 0
 
-@dataclass
-class Advisory:
-    advisory_id: str
-    package: tuple
-    severity: int
-    exploited_day: int | None = None
+    def send(self, token: str, url: str, body: dict, kind: str) -> bool:
+        status, answer = self.service.call(token, "POST", url, body)
+        assert status != 500, answer
+        if status not in (200, 201):
+            return False
+        data = dict(body)
+        parts = url.strip("/").split("/")
+        if parts[0] in ("deployments", "advisories") and len(parts) == 3:
+            data["deployment_id" if parts[0] == "deployments" else "advisory_id"] = parts[1]
+        record = max(self.highest, body["day"])
+        self.entries.append((body["day"], len(self.entries), record, kind, data))
+        self.highest = record
+        return True
 
+    # ---- the model ------------------------------------------------------------------------
 
-class Deployment:
-    def __init__(self, deployment_id, team_id="t1"):
-        self.deployment_id, self.team_id = deployment_id, team_id
-        self.criticality, self.windows = 3, [0, 1]
-        self.packages, self.exposures, self.via = {}, {}, {}
-        self.last_scan_day = None
-
-    @property
-    def exposures_by_package(self):
-        groups = {}
-        for advisory_id, exposure in self.exposures.items():
-            groups.setdefault(exposure.package, []).append(advisory_id)
-        return groups
-
-
-class World:
-    """Random requests on random days, told to a `History` as the domain tells it."""
-
-    def __init__(self, seed, deployments=6, packages=5):
-        self.rng = random.Random(seed)
-        self.packages = [("plain" if n % 2 else "wren", f"p{n}") for n in range(packages)]
-        self.deployments = {d: Deployment(d) for d in
-                            (f"d{n:03}" for n in range(deployments))}
-        self.advisories: dict[str, Advisory] = {}
-        self.affected: dict[str, set] = {}          # advisory -> versions it covers
-        self.history = History()
-        self.day = 0
-        self.ends: dict[int, tuple] = {}            # day -> the fleet at its end
-        for deployment in self.deployments.values():
-            self.history.record(deployment, 0, self.advisories)
-
-    def holds(self, deployment, advisory):
-        running = deployment.packages.get(advisory.package)
-        return running is not None and running.text in self.affected[advisory.advisory_id]
-
-    def open(self, deployment, advisory):
-        deployment.exposures = {**deployment.exposures, advisory.advisory_id: Exposure(
-            self.day, self.day + 7, advisory.package)}
-
-    def publish(self):
-        advisory_id = f"A{len(self.advisories):04}"
-        advisory = Advisory(advisory_id, self.rng.choice(self.packages),
-                            self.rng.randrange(101))
-        self.advisories[advisory_id] = advisory
-        self.affected[advisory_id] = set(self.rng.sample("123456", 3))
-        for deployment in self.deployments.values():
-            if self.holds(deployment, advisory):
-                self.open(deployment, advisory)
-                self.history.opened(deployment, self.day, advisory)
-
-    def scan(self):
-        deployment = self.rng.choice(list(self.deployments.values()))
-        chosen = self.rng.sample(self.packages, self.rng.randrange(len(self.packages) + 1))
-        deployment.packages = {p: Version(self.rng.choice("123456")) for p in chosen}
-        deployment.last_scan_day = self.day
-        deployment.via = {p: sorted(self.rng.sample([q[1] for q in chosen],
-                                                    self.rng.randrange(min(3, len(chosen)))))
-                          for p in chosen}
-        for advisory in self.advisories.values():
-            if self.holds(deployment, advisory):
-                if advisory.advisory_id not in deployment.exposures:
-                    self.open(deployment, advisory)
+    def reading(self, day: int, known: int) -> dict:
+        """The exposures and deployments at the end of `day` as known at the end of `known`."""
+        seen = [e for e in self.entries if e[2] <= known]
+        running = {d: {} for d in DEPLOYMENTS}  # deployment -> name -> version text
+        last_scan = dict.fromkeys(DEPLOYMENTS)
+        advisories: dict = {}
+        criticality = {"d1": 3, "d2": 5, "d3": 1}
+        opened: dict = {}  # (deployment, advisory) -> opened day
+        for at, _, _, kind, data in sorted(seen):
+            if at > day:
+                break
+            if kind == "scan":
+                deployment_id = data["deployment_id"]
+                running[deployment_id] = {p["package"]: p["version"] for p in data["packages"]}
+                last_scan[deployment_id] = at
+            elif kind == "publish":
+                advisories[data["advisory_id"]] = {**data, "withdrawn": False}
+            elif kind == "amend":
+                advisories[data["advisory_id"]].update(
+                    {k: data[k] for k in ("ranges", "severity") if k in data})
+            elif kind == "withdraw":
+                advisories[data["advisory_id"]]["withdrawn"] = True
+            elif kind == "change":
+                criticality[data["deployment_id"]] = data["criticality"]
             else:
-                deployment.exposures = {a: e for a, e in deployment.exposures.items()
-                                        if a != advisory.advisory_id}
-        self.history.record(deployment, self.day, self.advisories)
+                continue
+            holding = {
+                (d, a) for d, packages in running.items() for a, advisory in advisories.items()
+                if not advisory["withdrawn"] and advisory["package"] in packages
+                and any((r["introduced"] is None or packages[advisory["package"]] >= r["introduced"])
+                        and (r["fixed"] is None or packages[advisory["package"]] < r["fixed"])
+                        for r in advisory["ranges"])}
+            opened = {pair: opened.get(pair, at) for pair in holding}
 
-    def change(self):
-        deployment = self.rng.choice(list(self.deployments.values()))
-        deployment.criticality = self.rng.randint(1, 5)
-        deployment.windows = self.rng.sample(range(7), self.rng.randint(1, 3))
-        self.history.record(deployment, self.day, self.advisories)
+        flags = {e[4]["advisory_id"]: e[4].get("since", e[0]) for e in seen if e[3] == "flag"}
+        requires = {(e[4]["package"], e[4]["version"]):
+                    [r["package"] for r in e[4].get("requires", [])]
+                    for e in self.entries if e[3] == "release"}
+        accepted: dict = {}
+        for _, _, _, kind, data in seen:
+            if kind == "accept" and data["day"] <= day <= data["until"]:
+                pair = (data["deployment_id"], data["advisory_id"])
+                accepted[pair] = max(accepted.get(pair, 0), data["until"])
 
-    def flag(self):
-        fresh = [a for a in self.advisories.values() if a.exploited_day is None]
-        if fresh:
-            self.rng.choice(fresh).exploited_day = self.day
+        rows, risk = [], 0
+        for (deployment_id, advisory_id), start in sorted(opened.items()):
+            advisory = advisories[advisory_id]
+            name = advisory["package"]
+            packages = running[deployment_id]
+            exploited = advisory_id in flags and flags[advisory_id] <= day
+            fix_by = start + days_to_fix(advisory["severity"])
+            until = accepted.get((deployment_id, advisory_id))
+            overdue = until is None and day > fix_by
+            rows.append({
+                "deployment_id": deployment_id, "advisory_id": advisory_id,
+                "ecosystem": "plain", "package": name, "version": packages[name],
+                "via": self._via(packages, requires, name), "opened_day": start,
+                "fix_by": fix_by, "exploited": exploited, "overdue": overdue,
+                "accepted_until": until})
+            if until is None:
+                risk += (criticality[deployment_id] * advisory["severity"]
+                         * (10 if exploited else 1) * (5 if overdue else 1))
+        summary = {"day": day, "open_exposures": len(rows),
+                   "overdue": sum(r["overdue"] for r in rows),
+                   "exploited_open": sum(r["exploited"] for r in rows), "risk": risk}
+        return {"rows": rows, "summary": summary, "criticality": criticality,
+                "packages": running, "last_scan": last_scan}
 
-    def play(self, requests):
-        for _ in range(requests):
-            if self.rng.random() < 0.15:
-                self.day += self.rng.choice((1, 1, 1, 3))
-            self.rng.choice((self.publish, self.scan, self.scan, self.scan, self.change,
-                             self.flag))()
-            self.ends[self.day] = copy.deepcopy((self.deployments, self.advisories))
-
-    def end_of(self, day):
-        known = [d for d in self.ends if d <= day]
-        if known:
-            return self.ends[max(known)]
-        return {d: Deployment(d) for d in self.deployments}, {}
-
-    # ---- the brute-force answers ---------------------------------------------------------
-
-    def rows(self, day):
-        deployments, advisories = self.end_of(day)
-        for deployment_id in sorted(deployments):
-            deployment = deployments[deployment_id]
-            for advisory_id in sorted(deployment.exposures):
-                advisory, exposure = advisories[advisory_id], deployment.exposures[advisory_id]
-                flagged = advisory.exploited_day
-                yield {
-                    "deployment_id": deployment_id, "advisory_id": advisory_id,
-                    "ecosystem": advisory.package[0], "package": advisory.package[1],
-                    "version": deployment.packages[advisory.package].text,
-                    "via": list(deployment.via.get(advisory.package, ())),
-                    "opened_day": exposure.opened_day, "fix_by": exposure.fix_by,
-                    "exploited": flagged is not None and flagged <= day,
-                    "overdue": day > exposure.fix_by}
-
-    def summary(self, day):
-        deployments, advisories = self.end_of(day)
-        rows = list(self.rows(day))
-        return {"day": day, "open_exposures": len(rows),
-                "overdue": sum(r["overdue"] for r in rows),
-                "exploited_open": sum(r["exploited"] for r in rows),
-                "risk": sum(weight(deployments[r["deployment_id"]].criticality,
-                                   advisories[r["advisory_id"]].severity,
-                                   advisories[r["advisory_id"]].exploited_day, day,
-                                   r["fix_by"]) for r in rows)}
-
-    def deployment(self, deployment_id, day):
-        deployment = self.end_of(day)[0][deployment_id]
-        return {"deployment_id": deployment_id, "team_id": "t1",
-                "criticality": deployment.criticality, "windows": deployment.windows,
-                "packages": [{"ecosystem": e, "package": n, "version": v.text}
-                             for (e, n), v in sorted(deployment.packages.items())],
-                "last_scan_day": deployment.last_scan_day}
+    @staticmethod
+    def _via(packages: dict, requires: dict, wanted: str) -> list:
+        edges = {name: [n for n in requires.get((name, version), []) if n in packages]
+                 for name, version in packages.items()}
+        found = []
+        for top in sorted(packages):
+            if any(top in listed for listed in edges.values()):
+                continue
+            seen, stack = {top}, [top]
+            while stack:
+                for required in edges[stack.pop()]:
+                    if required not in seen:
+                        seen.add(required)
+                        stack.append(required)
+            if wanted in seen:
+                found.append(top)
+        return found
 
 
-@pytest.mark.parametrize("seed", range(8))
-def test_S3_R8_R9_every_past_day_reads_as_it_ended(seed):
-    world = World(seed)
-    world.play(400)
-    ids = sorted(world.deployments)
-    for day in range(world.day + 1):
-        assert world.history.summary_at(day) == world.summary(day), day
-        every = list(world.rows(day))
-        assert world.history.exposures_at(day, ids, None, 500) == (every, False), day
-        for deployment_id in ids:
-            assert world.history.deployment_at(deployment_id, day) \
-                == world.deployment(deployment_id, day), (day, deployment_id)
-
-
-@pytest.mark.parametrize("seed", range(4))
-def test_S3_R8_paging_filters_and_scope_apply_to_the_past(seed):
-    world = World(seed)
-    world.play(500)
+def play(seed: int, steps: int = 140) -> tuple[Service, Log]:
     rng = random.Random(seed)
-    for _ in range(300):
-        day = rng.randrange(world.day + 1)
-        ids = sorted(rng.sample(sorted(world.deployments), rng.randrange(1, 7)))
-        ecosystem = rng.choice((None, "plain", "wren", "heron"))
-        limit = rng.randint(1, 7)
-        after = None
-        if rng.random() < 0.7:
-            after = (rng.choice(sorted(world.deployments) + ["a", "d0025", "z"]),
-                     rng.choice(sorted(world.advisories) + ["0", "A00005", "Z"]))
-        matching = [r for r in world.rows(day)
-                    if r["deployment_id"] in ids and ecosystem in (None, r["ecosystem"])
-                    and (after is None or (r["deployment_id"], r["advisory_id"]) > after)]
-        assert world.history.exposures_at(day, ids, after, limit, ecosystem) \
-            == (matching[:limit], len(matching) > limit)
+    service = Service()
+    log = Log(service)
+    for name in NAMES:
+        for version in VERSIONS:
+            body = {"package": name, "version": version, "day": 0}
+            if name == "app" and version != "3.0.0":
+                body["requires"] = [{"package": other, "range": {"introduced": None,
+                                                                 "fixed": None}}
+                                    for other in rng.sample(NAMES[1:], 2)]
+            assert log.send(FEED, "/releases", body, "release")
+    advisories: list = []
+
+    def ranges() -> list:
+        low, high = sorted(rng.sample([None, *VERSIONS, None], 2), key=lambda v: v or "")
+        return [{"introduced": None if low == high else low, "fixed": high}]
+
+    day = 0
+    for _ in range(steps):
+        day = log.highest + rng.choice((0, 0, 0, 1, 1, 3, 9))
+        action = rng.choice(("scan",) * 4 + ("late", "late", "publish", "publish", "amend",
+                                              "withdraw", "flag", "change", "accept"))
+        deployment_id = rng.choice(DEPLOYMENTS)
+        if action in ("scan", "late"):
+            when = day if action == "scan" else max(0, log.highest - rng.randint(1, 14))
+            packages = [{"package": n, "version": rng.choice(VERSIONS)}
+                        for n in rng.sample(NAMES, rng.randint(0, 4))]
+            log.send(SCANNER, f"/deployments/{deployment_id}/scans",
+                     {"day": when, "packages": packages}, "scan")
+        elif action == "publish":
+            advisory_id = f"A{len(advisories):02}"
+            advisories.append(advisory_id)
+            log.send(FEED, "/advisories", {
+                "advisory_id": advisory_id, "package": rng.choice(NAMES), "ranges": ranges(),
+                "severity": rng.choice((10, 50, 80, 95)), "likelihood": 1, "day": day},
+                "publish")
+        elif action == "change":
+            log.send(OPS, f"/deployments/{deployment_id}/changes",
+                     {"day": day, "criticality": rng.randint(1, 5)}, "change")
+        elif not advisories:
+            continue
+        elif action == "amend":
+            body = {"day": day}
+            if rng.random() < 0.6:
+                body["ranges"] = ranges()
+            if rng.random() < 0.6 or len(body) == 1:
+                body["severity"] = rng.choice((5, 45, 75, 99))
+            log.send(FEED, f"/advisories/{rng.choice(advisories)}/amendments", body, "amend")
+        elif action == "withdraw" and rng.random() < 0.5:
+            log.send(FEED, f"/advisories/{rng.choice(advisories)}/withdrawal", {"day": day},
+                     "withdraw")
+        elif action == "flag":
+            body = {"day": day}
+            if rng.random() < 0.6:
+                body["since"] = rng.randint(max(0, day - 30), day)
+            log.send(FEED, f"/advisories/{rng.choice(advisories)}/exploited", body, "flag")
+        elif action == "accept":
+            exposed = sorted(service.fleet.deployments[deployment_id].exposures)
+            if exposed:
+                log.send(OPS, "/acceptances", {
+                    "deployment_id": deployment_id, "advisory_id": rng.choice(exposed),
+                    "until": day + rng.choice((0, 3, 40)), "day": day}, "accept")
+    return service, log
 
 
-def test_S3_R8_a_day_ends_with_its_last_request():
-    history, advisories = History(), {"A": Advisory("A", ("plain", "p"), 50)}
-    deployment = Deployment("d")
-    history.record(deployment, 0, advisories)
-    for text in ("1", "2"):                     # opens and closes again within day 4
-        deployment.packages = {("plain", "p"): Version(text)}
-        deployment.exposures = {"A": Exposure(4, 94)} if text == "1" else {}
-        deployment.last_scan_day = 4
-        history.record(deployment, 4, advisories)
-    assert history.exposures_at(4, ["d"], None, 10) == ([], False)
-    assert history.deployment_at("d", 4)["packages"][0]["version"] == "2"
-    assert history.deployment_at("d", 3)["packages"] == []
-    assert history.deployment_at("d", 3)["last_scan_day"] is None
+def every_row(service: Service, query: str) -> list:
+    rows, after = [], ""
+    while True:
+        page = service.ok(OPS, "GET", f"/exposures?limit=3{query}{after}")
+        rows += page["exposures"]
+        if not page["has_more"]:
+            return rows
+        last = page["exposures"][-1]
+        after = f"&after={last['deployment_id']}/{last['advisory_id']}"
 
 
-def test_S3_R8_reads_stay_quick_at_full_volume():
-    """300 deployments of 30 packages, 600 advisories and 180 days of scans."""
-    rng = random.Random(1)
-    history = History()
-    advisories = {f"A{n:04}": Advisory(f"A{n:04}", ("plain", f"p{n % 100}"), n % 101)
-                  for n in range(600)}
-    fleet = [Deployment(f"d{n:03}") for n in range(300)]
-    for deployment in fleet:
-        history.record(deployment, 0, advisories)
+def compare(service: Service, log: Log, day: int, known: int | None) -> None:
+    want = log.reading(day, log.highest if known is None else known)
+    query = f"&as_of={day}" + ("" if known is None else f"&known={known}")
+    assert every_row(service, query) == want["rows"], (day, known)
+    assert service.ok(OPS, "GET", "/summary?" + query[1:]) == want["summary"], (day, known)
 
-    def scan(deployment, day, names):
-        deployment.packages = {("plain", name): Version(str(rng.randrange(30)))
-                               for name in names}
-        deployment.last_scan_day = day
-        kept = {a: e for a, e in deployment.exposures.items() if rng.random() < 0.97}
-        for advisory in advisories.values():
-            if advisory.package in deployment.packages and advisory.advisory_id not in kept \
-                    and rng.random() < 0.3:
-                kept[advisory.advisory_id] = Exposure(day, day + 30, advisory.package)
-        deployment.exposures = kept
-        history.record(deployment, day, advisories)
 
-    names = {d.deployment_id: [f"p{n}" for n in rng.sample(range(100), 30)] for d in fleet}
-    for deployment in fleet:
-        scan(deployment, 0, names[deployment.deployment_id])
-    for day in range(1, 180):
-        for deployment in rng.sample(fleet, 30):
-            scan(deployment, day, names[deployment.deployment_id])
-    ids = [d.deployment_id for d in fleet]
-    for day in (0, 90, 179):
-        for read in (lambda: history.summary_at(day),
-                     lambda: history.exposures_at(day, ids, None, 500),
-                     lambda: history.exposures_at(day, ids, ("d298", "A0000"), 500, "wren"),
-                     lambda: history.deployment_at("d150", day)):
-            began = time.perf_counter()
-            read()
-            assert time.perf_counter() - began < 0.3
+@pytest.mark.parametrize("seed", range(12))
+def test_S4_R9_R10_every_day_reads_as_it_was_known_on_every_later_day(seed):
+    service, log = play(seed)
+    rng = random.Random(seed)
+    highest = service.fleet.max_day
+    assert highest == log.highest
+    days = sorted({0, highest, *rng.sample(range(highest + 1), min(highest + 1, 30))})
+    for day in days:
+        compare(service, log, day, None)
+        for known in {day, highest, min(highest, day + rng.randint(0, 20)),
+                      rng.randint(day, highest)}:
+            compare(service, log, day, known)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_S4_R6_the_present_is_the_highest_day_as_known_now(seed):
+    service, log = play(seed)
+    highest = service.fleet.max_day
+    want = log.reading(highest, highest)
+    assert every_row(service, "") == want["rows"]
+    assert service.summary() == want["summary"]
+    for deployment_id in DEPLOYMENTS:
+        record = service.ok(OPS, "GET", f"/deployments/{deployment_id}")["deployment"]
+        assert record["last_scan_day"] == want["last_scan"][deployment_id]
+        assert {p["package"]: p["version"] for p in record["packages"]} == \
+            want["packages"][deployment_id]
+        for day in (0, highest // 2, highest):
+            then = log.reading(day, highest)
+            past = service.ok(OPS, "GET",
+                              f"/deployments/{deployment_id}?as_of={day}")["deployment"]
+            assert past["last_scan_day"] == then["last_scan"][deployment_id], (day,)
+            assert past["criticality"] == then["criticality"][deployment_id]
+            assert {p["package"]: p["version"] for p in past["packages"]} == \
+                then["packages"][deployment_id]

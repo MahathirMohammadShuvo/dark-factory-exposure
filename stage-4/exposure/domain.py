@@ -1,5 +1,6 @@
 """The fleet and its rules (spec §3–§11; stage 2: ecosystems, yanks, freezes; stage 3:
-requirements between releases and the `via` of an exposure).
+requirements between releases and the `via` of an exposure; stage 4: amendments, late scans
+and accepted risk).
 
 A package is its ecosystem and its name. A version keeps the text it was written in and the
 key that places it in its ecosystem's order; equal keys are the same version, so every
@@ -14,14 +15,12 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right, insort
 from typing import NamedTuple
 
+from .acceptances import Acceptances
 from .core import ApiError, Caller
-from .history import History
+from .history import History, Scan
+from .rules import (EXPLOITED_FACTOR, OVERDUE_FACTOR, fix_by_day, in_ranges,  # noqa: F401
+                    weight)
 from .versions import is_id
-
-# Spec §9: (severity floor, days to fix).
-FIX_DAYS = ((90, 7), (70, 30), (40, 90), (0, 180))
-EXPLOITED_FACTOR = 10  # spec §11
-OVERDUE_FACTOR = 5  # spec §11
 
 Package = tuple[str, str]  # (ecosystem, name)
 
@@ -33,14 +32,6 @@ class Version(NamedTuple):
 
 
 Range = tuple["Version | None", "Version | None"]  # (introduced, fixed)
-
-
-def in_ranges(key: tuple, ranges: tuple[Range, ...]) -> bool:
-    """Whether the version with `key` is inside any range: introduced <= it < fixed."""
-    for introduced, fixed in ranges:
-        if (introduced is None or key >= introduced.key) and (fixed is None or key < fixed.key):
-            return True
-    return False
 
 
 class Requirement(NamedTuple):
@@ -120,24 +111,10 @@ def check_windows(value: object) -> list[int]:
     return windows
 
 
-def fix_by_day(opened_day: int, severity: int) -> int:
-    return opened_day + next(days for floor, days in FIX_DAYS if severity >= floor)
-
-
-def weight(criticality: int, severity: int, exploited_day: int | None, day: int,
-           fix_by: int) -> int:
-    """An open exposure's weight on `day` (spec §11)."""
-    value = criticality * severity
-    if exploited_day is not None and exploited_day <= day:
-        value *= EXPLOITED_FACTOR
-    if day > fix_by:
-        value *= OVERDUE_FACTOR
-    return value
-
-
 class Exposure(NamedTuple):
-    """What is fixed when an exposure opens; its package and version are read from the
-    advisory and the deployment."""
+    """An open exposure: the day it opened and its fix-by day as read today, which follows
+    the advisory's severity. Its package and version are read from the advisory and the
+    deployment."""
     opened_day: int
     fix_by: int
 
@@ -207,9 +184,12 @@ class Advisory:
         self.likelihood = likelihood
         self.published_day = published_day
         self.exploited_day: int | None = None
+        self.amended_day: int | None = None
+        self.withdrawn_day: int | None = None
 
     def covers(self, key: tuple) -> bool:
-        return in_ranges(key, self.ranges)
+        """A withdrawn advisory covers nothing; it keeps its last ranges to show them."""
+        return self.withdrawn_day is None and in_ranges(key, self.ranges)
 
     def record(self) -> dict:
         def spelled(version: Version | None) -> str | None:
@@ -225,6 +205,8 @@ class Advisory:
             "likelihood": self.likelihood,
             "published_day": self.published_day,
             "exploited_day": self.exploited_day,
+            "amended_day": self.amended_day,
+            "withdrawn_day": self.withdrawn_day,
         }
 
 
@@ -233,9 +215,13 @@ class Fleet:
 
     def __init__(self) -> None:
         self.max_day = 0  # the highest accepted day; the HTTP shell raises it
-        # What the fleet was on earlier days; told of a deployment after whatever changes it.
-        # Its `floor` is the earliest `as_of`, raised by an import of an older stage.
+        self.seq = 0  # orders the requests of one day (D34)
+        # The fleet over time. Its `floor` is the earliest `as_of`, raised by an import of
+        # an older stage.
         self.history = History()
+        # No scan or `known` may be before this day: what an import left unrecorded (§13).
+        self.import_floor = 0
+        self.acceptances = Acceptances()
         self.deployments: dict[str, Deployment] = {}
         self.deployment_ids: list[str] = []  # sorted
         self.releases: dict[Package, list[Version]] = {}  # oldest first, text as released
@@ -289,7 +275,7 @@ class Fleet:
         for owned in fleet._team_deployments.values():
             owned.sort()
         for deployment_id in fleet.deployment_ids:
-            fleet.history.record(fleet.deployments[deployment_id], 0, fleet.advisories)
+            fleet.history.add_deployment(fleet.deployments[deployment_id])
         return fleet
 
     def _enrol(self, caller: Caller, token: str) -> None:
@@ -358,6 +344,10 @@ class Fleet:
                 if advisory.covers(key))
         return found
 
+    def _next(self) -> int:
+        self.seq += 1
+        return self.seq
+
     def publish(self, advisory_id: str, package: Package, ranges: tuple[Range, ...],
                 severity: int, likelihood: int, day: int) -> Advisory:
         if advisory_id in self.advisories:
@@ -366,6 +356,7 @@ class Fleet:
         self.advisories[advisory_id] = advisory
         self.advisories_by_package.setdefault(package, []).append(advisory)
         self._covering.pop(package, None)
+        self.history.advisory_changed(advisory, day, self._next())
         contains: dict[tuple, bool] = {}  # many deployments run the same version
         for deployment_id in self.deployments_by_package.get(package, ()):
             deployment = self.deployments[deployment_id]
@@ -374,7 +365,7 @@ class Fleet:
                 contains[key] = advisory.covers(key)
             if contains[key]:
                 self._open(deployment, advisory, day)
-                self.history.opened(deployment, day, advisory)
+                self.history.opened(deployment_id, advisory_id, day)
         return advisory
 
     def advisory(self, advisory_id: str) -> Advisory:
@@ -383,19 +374,77 @@ class Fleet:
             raise not_found("no such advisory")
         return found
 
-    def flag_exploited(self, advisory_id: str, day: int) -> Advisory:
+    def _standing(self, advisory_id: str) -> Advisory:
+        """An advisory that may still be changed."""
+        advisory = self.advisory(advisory_id)
+        if advisory.withdrawn_day is not None:
+            raise ApiError(409, "withdrawn", "that advisory is withdrawn")
+        return advisory
+
+    def amend(self, advisory_id: str, ranges: tuple[Range, ...] | None,
+              severity: int | None, day: int) -> Advisory:
+        """New ranges, a new severity, or both, from this moment on."""
+        advisory = self._standing(advisory_id)
+        self._revise(advisory, day,
+                     advisory.ranges if ranges is None else ranges,
+                     advisory.severity if severity is None else severity, False)
+        advisory.amended_day = day
+        return advisory
+
+    def withdraw(self, advisory_id: str, day: int) -> Advisory:
+        """From this moment on the advisory exposes nothing."""
+        advisory = self._standing(advisory_id)
+        self._revise(advisory, day, advisory.ranges, advisory.severity, True)
+        return advisory
+
+    def _revise(self, advisory: Advisory, day: int, ranges: tuple[Range, ...], severity: int,
+                withdrawn: bool) -> None:
+        """Change what an advisory covers or weighs, and with it the exposures of every
+        deployment that runs its package now."""
+        advisory_id, package = advisory.advisory_id, advisory.package
+        running = [self.deployments[d] for d in self.deployments_by_package.get(package, ())]
+        # Taken out and put back, so that the totals follow the severity and fix-by day.
+        opened = {}
+        for deployment in running:
+            exposure = deployment.exposures.get(advisory_id)
+            if exposure is not None:
+                opened[deployment.deployment_id] = exposure.opened_day
+                self._close(deployment, advisory_id)
+        advisory.ranges, advisory.severity = ranges, severity
+        if withdrawn:
+            advisory.withdrawn_day = day
+            self.advisories_by_package[package].remove(advisory)
+        self._covering.pop(package, None)
+        self.history.advisory_changed(advisory, day, self._next())
+        for deployment in running:
+            deployment_id = deployment.deployment_id
+            if advisory.covers(deployment.packages[package].key):
+                self._open(deployment, advisory, opened.get(deployment_id, day))
+                if deployment_id not in opened:
+                    self.history.opened(deployment_id, advisory_id, day)
+            elif deployment_id in opened:
+                self.history.closed(deployment_id, advisory_id, day)
+
+    def flag_exploited(self, advisory_id: str, day: int,
+                       since: int | None = None) -> Advisory:
+        """Exploited from `since`, or from the flag's own day."""
         advisory = self.advisory(advisory_id)
         if advisory.exploited_day is not None:
             raise ApiError(409, "already_exploited", "that advisory is already flagged")
+        self._standing(advisory_id)
+        if since is not None and since < advisory.published_day:
+            raise ApiError(409, "before_publication",
+                           "since is before the advisory was published")
         exposed = [deployment for deployment in
                    (self.deployments[d] for d in
                     self.deployments_by_package.get(advisory.package, ()))
                    if advisory_id in deployment.exposures]
         for deployment in exposed:
             self._count(deployment, advisory_id, -1)
-        advisory.exploited_day = day
+        advisory.exploited_day = day if since is None else since
         for deployment in exposed:
             self._count(deployment, advisory_id, 1)
+        self.history.flagged(advisory_id, max(self.max_day, day), advisory.exploited_day)
         return advisory
 
     # ---- deployments (§8) --------------------------------------------------------------
@@ -421,49 +470,92 @@ class Fleet:
 
     def scan(self, deployment_id: str, packages: dict[Package, Version],
              day: int) -> Deployment:
-        """Replace what a deployment runs, closing and opening its exposures (§1, §9).
-
-        A deployment's exposures to a package are always the advisories covering the version
-        it runs (scan and publish both keep it so), so only packages that changed are looked
-        at."""
+        """Record what a deployment was found running on `day`, and bring its exposures, and
+        for a late scan its past, into line (§1, §9, stage 4 "Late scans")."""
         deployment = self.deployment(deployment_id)
         for package, version in packages.items():
             if (package, version.key) not in self._released:
                 raise ApiError(409, "unknown_release",
                                f"{label(package)} {version.text} has not been released")
-        before = deployment.packages
+        packages = dict(packages)
+        seq = self._next()
+        if day >= self.max_day:
+            self._scan_now(deployment, packages, seq, day)
+        else:
+            self._scan_late(deployment, packages, seq, day)
+        return deployment
+
+    def _run(self, deployment: Deployment, packages: dict[Package, Version]) -> None:
+        """The deployment runs `packages` from here on."""
+        deployment_id, before = deployment.deployment_id, deployment.packages
+        for package in before:
+            if package not in packages:
+                self.deployments_by_package[package].discard(deployment_id)
+        for package in packages:
+            if package not in before:
+                self.deployments_by_package.setdefault(package, set()).add(deployment_id)
+        deployment.packages = packages
+        self._follow_requirements(deployment)
+
+    def _scan_now(self, deployment: Deployment, packages: dict[Package, Version], seq: int,
+                  day: int) -> None:
+        """A scan later than everything known. A deployment's exposures to a package are
+        always the advisories covering the version it runs, so only packages that changed
+        are looked at."""
+        deployment_id, before = deployment.deployment_id, deployment.packages
         removed = [package for package in before if package not in packages]
         changed = [(package, version) for package, version in packages.items()
                    if before.get(package) != version]
+        closed: list[str] = []
+        opened: list[str] = []
         for package in removed:
-            self.deployments_by_package[package].discard(deployment_id)
-            for advisory_id in list(deployment.exposures_by_package.get(package, ())):
-                self._close(deployment, advisory_id)
-        deployment.packages = dict(packages)
-        deployment.last_scan_day = day
-        self._follow_requirements(deployment)
+            closed += deployment.exposures_by_package.get(package, ())
         for package, version in changed:
-            if package not in before:
-                self.deployments_by_package.setdefault(package, set()).add(deployment_id)
             holding = self.covering(package, version.key)
             held = deployment.exposures_by_package.get(package, {})
-            for advisory_id in [a for a in held if self.advisories[a] not in holding]:
-                self._close(deployment, advisory_id)
-            for advisory in holding:
-                if advisory.advisory_id not in deployment.exposures:
-                    self._open(deployment, advisory, day)
-        self.history.record(deployment, day, self.advisories)
-        return deployment
+            closed += [a for a in held if self.advisories[a] not in holding]
+            opened += [a.advisory_id for a in holding if a.advisory_id not in held]
+        for advisory_id in closed:
+            self._close(deployment, advisory_id)
+            self.history.closed(deployment_id, advisory_id, day)
+        self._run(deployment, packages)
+        deployment.last_scan_day = day
+        for advisory_id in opened:
+            self._open(deployment, self.advisories[advisory_id], day)
+            self.history.opened(deployment_id, advisory_id, day)
+        self.history.scanned(deployment_id, Scan(day, seq, day, packages, deployment.via))
+
+    def _scan_late(self, deployment: Deployment, packages: dict[Package, Version], seq: int,
+                   day: int) -> None:
+        """A scan of an earlier day. It holds only until the deployment's next scan; the
+        history works out what that does to the exposures, then and since."""
+        latest = deployment.last_scan_day is None or day >= deployment.last_scan_day
+        if latest:  # nothing was scanned after it, so this is what runs now
+            self._run(deployment, packages)
+            deployment.last_scan_day = day
+            via = deployment.via
+        else:
+            via = self._via_of(packages)[0]
+        opened = self.history.late_scan(
+            deployment.deployment_id, Scan(day, seq, self.max_day, packages, via))
+        for advisory_id in [a for a, exposure in deployment.exposures.items()
+                            if opened.get(a) != exposure.opened_day]:
+            self._close(deployment, advisory_id)
+        for advisory_id in sorted(opened.keys() - deployment.exposures.keys()):
+            self._open(deployment, self.advisories[advisory_id], opened[advisory_id])
 
     # ---- requirements (stage 3) ----------------------------------------------------------
 
     def _follow_requirements(self, deployment: Deployment) -> None:
-        """Recompute `dependents` and `via` for what the deployment now runs.
+        """Recompute `dependents` and `via` for what the deployment now runs."""
+        deployment.via, deployment.dependents = self._via_of(deployment.packages)
+
+    def _via_of(self, running: dict[Package, Version]) -> tuple[dict, dict]:
+        """(via, dependents) of a running set.
 
         A package is top-level when no other running package requires it, whether or not the
         requirement holds; `via` names the top-level packages that reach a package along
         requirements between running packages."""
-        running = deployment.packages
         requires: dict[Package, list[Package]] = {}
         dependents: dict[Package, list[tuple[Package, Requirement]]] = {}
         for package, version in running.items():
@@ -472,10 +564,8 @@ class Fleet:
                     requires.setdefault(package, []).append(requirement.package)
                     dependents.setdefault(requirement.package, []).append(
                         (package, requirement))
-        deployment.dependents = dependents
         if not dependents:  # every package is top-level and reaches only itself
-            deployment.via = {package: [package[1]] for package in running}
-            return
+            return {package: [package[1]] for package in running}, dependents
         # Bit i of a mask stands for the i-th top-level package by name. Masks are passed
         # along the requirements until none grows, which also settles cycles.
         tops = sorted((package for package in running if package not in dependents),
@@ -498,7 +588,7 @@ class Fleet:
                 # since requirements stay inside one ecosystem.
                 names[mask] = sorted({top[1] for bit, top in enumerate(tops)
                                       if mask >> bit & 1})
-        deployment.via = {package: names[mask] for package, mask in masks.items()}
+        return {package: names[mask] for package, mask in masks.items()}, dependents
 
     def upgrade_set_allowed(self, deployment: Deployment, upgrades: dict[Package, Version],
                             day: int) -> bool:
@@ -536,7 +626,7 @@ class Fleet:
                 self._count(deployment, advisory_id, 1)
         if windows is not None:
             deployment.windows = list(windows)
-        self.history.record(deployment, day, self.advisories)
+        self.history.changed(deployment, day)
         return deployment
 
     # ---- exposures and risk (§9, §11) --------------------------------------------------
@@ -570,17 +660,25 @@ class Fleet:
             return self._team_deployments.get(team_id, [])
         return self.deployment_ids
 
-    # ---- reading the past (stage 3) ------------------------------------------------------
+    # ---- accepted risk (stage 4) ---------------------------------------------------------
 
-    def exposures_at(self, as_of: int, team_id: str | None, deployment_id: str | None,
-                     after: tuple[str, str] | None, limit: int,
+    def is_exposed(self, deployment_id: str, advisory_id: str) -> bool:
+        """Whether the deployment has an open exposure to the advisory now."""
+        return advisory_id in self.deployments[deployment_id].exposures
+
+    # ---- reading the past (stage 3; `known`: stage 4) ------------------------------------
+
+    def exposures_at(self, as_of: int, known: int | None, team_id: str | None,
+                     deployment_id: str | None, after: tuple[str, str] | None, limit: int,
                      ecosystem: str | None = None) -> tuple[list[dict], bool]:
-        """`exposures_page` as the fleet stood at the end of day `as_of`."""
-        return self.history.exposures_at(as_of, self._listed(team_id, deployment_id), after,
-                                         limit, ecosystem)
+        """`exposures_page` for day `as_of`, as known at the end of day `known`."""
+        return self.history.exposures_at(
+            as_of, known, self._listed(team_id, deployment_id), after, limit, ecosystem,
+            self.acceptances.accepted_until)
 
-    def summary_at(self, as_of: int) -> dict:
-        return self.history.summary_at(as_of)
+    def summary_at(self, as_of: int, known: int | None = None) -> dict:
+        accepted = {(row[0], row[1]) for row in self.acceptances.accepted_on(as_of)}
+        return self.history.summary_at(as_of, known, accepted)
 
     def deployment_at(self, deployment_id: str, as_of: int) -> dict:
         return self.history.deployment_at(deployment_id, as_of)
@@ -609,6 +707,8 @@ class Fleet:
     def _exposure_row(self, deployment: Deployment, advisory_id: str) -> dict:
         advisory = self.advisories[advisory_id]
         exposure = deployment.exposures[advisory_id]
+        accepted = self.acceptances.accepted_until(deployment.deployment_id, advisory_id,
+                                                   self.max_day)
         return {
             "deployment_id": deployment.deployment_id,
             "advisory_id": advisory_id,
@@ -619,7 +719,8 @@ class Fleet:
             "opened_day": exposure.opened_day,
             "fix_by": exposure.fix_by,
             "exploited": advisory.exploited_day is not None,
-            "overdue": self.max_day > exposure.fix_by,
+            "overdue": accepted is None and self.max_day > exposure.fix_by,
+            "accepted_until": accepted,
         }
 
     def summary(self) -> dict:
@@ -632,5 +733,14 @@ class Fleet:
                 overdue += count
                 base *= OVERDUE_FACTOR
             risk += base
+        # An accepted exposure stays open, but is not overdue and weighs nothing.
+        for deployment_id, advisory_id, _ in self.acceptances.accepted_on(day):
+            deployment = self.deployments[deployment_id]
+            exposure = deployment.exposures.get(advisory_id)
+            if exposure is not None:
+                advisory = self.advisories[advisory_id]
+                overdue -= day > exposure.fix_by
+                risk -= weight(deployment.criticality, advisory.severity,
+                               advisory.exploited_day, day, exposure.fix_by)
         return {"day": day, "open_exposures": opened, "overdue": overdue,
                 "exploited_open": exploited, "risk": risk}

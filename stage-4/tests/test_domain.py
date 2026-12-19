@@ -30,6 +30,8 @@ def test_S1_R18_each_route_has_the_roles_and_key_rule_of_the_spec():
         ("POST", "/freezes"): ({"ops", "team"}, True),
         ("POST", "/advisories"): ({"feed"}, True),
         ("POST", "/advisories/{advisory_id}/exploited"): ({"feed"}, True),
+        ("POST", "/advisories/{advisory_id}/amendments"): ({"feed"}, True),
+        ("POST", "/advisories/{advisory_id}/withdrawal"): ({"feed"}, True),
         ("GET", "/advisories/{advisory_id}"): ({"ops"}, False),
         ("POST", "/deployments/{deployment_id}/scans"): ({"scanner"}, True),
         ("GET", "/deployments/{deployment_id}"): ({"ops", "team"}, False),
@@ -191,7 +193,8 @@ def test_S1_R22_an_advisory_is_published_before_its_package_has_a_release():
     want = {key: value for key, value in ADVISORY.items() if key != "day"}
     assert (status, answer) == (201, {"advisory": {"ecosystem": "plain", **want,
                                                    "published_day": 3,
-                                                   "exploited_day": None}})
+                                                   "exploited_day": None, "amended_day": None,
+                                                   "withdrawn_day": None}})
     assert service.ok(OPS, "GET", "/advisories/A1") == answer
     assert service.refused(FEED, "POST", "/advisories", ADVISORY) == (409, "already_exists")
 
@@ -358,7 +361,8 @@ def test_S1_R28_a_record_has_the_fields_of_the_spec():
     assert service.exposures() == [{
         "deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain", "package": "libz",
         "version": "1.0.0", "via": ["libz"],
-        "opened_day": 0, "fix_by": 30, "exploited": False, "overdue": False}]
+        "opened_day": 0, "fix_by": 30, "exploited": False, "overdue": False,
+        "accepted_until": None}]
 
 
 def test_S1_R28_overdue_is_after_the_fix_by_day_of_the_highest_accepted_day():
