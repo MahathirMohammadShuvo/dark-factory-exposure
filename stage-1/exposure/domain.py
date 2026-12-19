@@ -168,6 +168,9 @@ class Fleet:
         self.advisories_by_package: dict[str, list[Advisory]] = {}
         self.deployments_by_package: dict[str, set[str]] = {}  # who runs a package now
         self.plans: dict[int, list[dict]] = {}  # day -> upgrades
+        # Running totals of the open exposures by fix-by day, so that the summary does not
+        # walk them all: fix_by -> [open, exploited, weight before the overdue factor].
+        self._totals: dict[int, list[int]] = {}
         self._team_deployments: dict[str, list[str]] = {}  # team_id -> sorted ids
         self._callers: dict[str, Caller] = {}  # current token -> caller
         self._tokens: dict[Caller, str] = {}  # caller -> current token
@@ -253,7 +256,7 @@ class Fleet:
         for deployment_id in self.deployments_by_package.get(package, ()):
             deployment = self.deployments[deployment_id]
             if in_ranges(deployment.packages[package], ranges):
-                deployment.open(advisory_id, day, severity)
+                self._open(deployment, advisory, day)
         return advisory
 
     def advisory(self, advisory_id: str) -> Advisory:
@@ -266,7 +269,15 @@ class Fleet:
         advisory = self.advisory(advisory_id)
         if advisory.exploited_day is not None:
             raise ApiError(409, "already_exploited", "that advisory is already flagged")
+        exposed = [deployment for deployment in
+                   (self.deployments[d] for d in
+                    self.deployments_by_package.get(advisory.package, ()))
+                   if advisory_id in deployment.exposures]
+        for deployment in exposed:
+            self._count(deployment, advisory_id, -1)
         advisory.exploited_day = day
+        for deployment in exposed:
+            self._count(deployment, advisory_id, 1)
         return advisory
 
     # ---- deployments (§8) --------------------------------------------------------------
@@ -298,24 +309,48 @@ class Fleet:
         for package, version in packages.items():
             for advisory in self.advisories_by_package.get(package, ()):
                 if in_ranges(version, advisory.ranges):
-                    holding[advisory.advisory_id] = advisory.severity
+                    holding[advisory.advisory_id] = advisory
         for advisory_id in [a for a in deployment.exposures if a not in holding]:
-            deployment.close(advisory_id)
-        for advisory_id, severity in holding.items():
+            self._close(deployment, advisory_id)
+        for advisory_id, advisory in holding.items():
             if advisory_id not in deployment.exposures:
-                deployment.open(advisory_id, day, severity)
+                self._open(deployment, advisory, day)
         return deployment
 
     def change(self, deployment_id: str, criticality: int | None,
                windows: list[int] | None) -> Deployment:
         deployment = self.deployment(deployment_id)
         if criticality is not None:
+            for advisory_id in deployment.exposures:
+                self._count(deployment, advisory_id, -1)
             deployment.criticality = criticality
+            for advisory_id in deployment.exposures:
+                self._count(deployment, advisory_id, 1)
         if windows is not None:
             deployment.windows = list(windows)
         return deployment
 
     # ---- exposures and risk (§9, §11) --------------------------------------------------
+
+    def _open(self, deployment: Deployment, advisory: Advisory, day: int) -> None:
+        deployment.open(advisory.advisory_id, day, advisory.severity)
+        self._count(deployment, advisory.advisory_id, 1)
+
+    def _close(self, deployment: Deployment, advisory_id: str) -> None:
+        self._count(deployment, advisory_id, -1)
+        deployment.close(advisory_id)
+
+    def _count(self, deployment: Deployment, advisory_id: str, sign: int) -> None:
+        """Add an open exposure to the running totals, or with -1 take it out. Whatever
+        changes an exposure's weight takes it out first and adds it back."""
+        advisory = self.advisories[advisory_id]
+        # A flag's day is never later than the highest accepted day the summary weighs on.
+        exploited = advisory.exploited_day is not None
+        totals = self._totals.setdefault(deployment.exposures[advisory_id].fix_by, [0, 0, 0])
+        totals[0] += sign
+        totals[1] += sign * exploited
+        totals[2] += sign * deployment.criticality * advisory.severity * (
+            EXPLOITED_FACTOR if exploited else 1)
 
     def exposures_page(self, team_id: str | None, deployment_id: str | None,
                        after: tuple[str, str] | None, limit: int) -> tuple[list[dict], bool]:
@@ -357,13 +392,12 @@ class Fleet:
     def summary(self) -> dict:
         day = self.max_day
         opened = overdue = exploited = risk = 0
-        for deployment in self.deployments.values():
-            for advisory_id, exposure in deployment.exposures.items():
-                advisory = self.advisories[advisory_id]
-                opened += 1
-                overdue += day > exposure.fix_by
-                exploited += advisory.exploited_day is not None
-                risk += weight(deployment.criticality, advisory.severity,
-                               advisory.exploited_day, day, exposure.fix_by)
+        for fix_by, (count, flagged, base) in self._totals.items():
+            opened += count
+            exploited += flagged
+            if day > fix_by:
+                overdue += count
+                base *= OVERDUE_FACTOR
+            risk += base
         return {"day": day, "open_exposures": opened, "overdue": overdue,
                 "exploited_open": exploited, "risk": risk}
