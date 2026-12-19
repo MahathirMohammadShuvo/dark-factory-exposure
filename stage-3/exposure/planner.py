@@ -45,7 +45,7 @@ LARGEST_BUNDLE = 30  # upgrades of one deployment looked for in one search
 MOST_KNOWN = 4      # sets remembered for a release, to try on other deployments
 MOST_REFUSED = 4    # releases that no set can reach before an exposed package is left alone
 ALLOWANCE = 1500    # sets the ranking's searches look at between them
-RULE_4_ALLOWANCE = 12000  # and those that make sure nothing that would still fit is left
+TOGETHER_ALLOWANCE = 3000  # and the joint searches before the exhaustive ones of rule 4
 OWN_SLOT = "plain"  # the ecosystem whose upgrades never share a slot
 
 
@@ -63,6 +63,7 @@ class Catalog(dict):
         super().__init__()
         self.fleet = fleet
         self.options: dict = {}     # (package, running release, bounds) -> Site.options
+        self.refused: set = set()   # searches that no set of upgrades answers
 
     def __missing__(self, name):
         fleet = self.fleet
@@ -112,6 +113,7 @@ class Planner:
         self.found: dict = {}        # searches already made, shared between deployments
         self.answers: dict = {}      # (package, release) -> sets found that hold it
         self.paid: set = set()       # (package, release index) of shared upgrades
+        self.paid_of: dict = {}      # the same, package -> [release index]
         self.chosen: dict = {}       # deployment_id -> {package: release index}
         self.demands: dict = {}      # deployment_id -> {package: intervals chosen releases ask}
         self.sites: dict = {}        # deployment_id -> Site, for those that may be upgraded
@@ -203,6 +205,7 @@ class Planner:
             elif (name, index) not in paid:
                 self.used += 1
                 paid.add((name, index))
+                self.paid_of.setdefault(name, []).append(index)
             chosen[name] = index
             for required, start, end in catalog[name].needs(index, catalog):
                 self.demands[deployment_id].setdefault(required, []).append((start, end))
@@ -403,30 +406,29 @@ class Planner:
                     self.take(deployment_id, bundle)
 
     def complete(self) -> None:
-        """Rule 4: while slots are left, add any set that would still close an exposure."""
+        """Rule 4: while slots are left, add any set that would still close an exposure. Every
+        search here is exhaustive; only sets that do not fit are passed over."""
         added = True
         while added and self.used < self.slots:
             added = False
             for deployment_id, site in self.sites.items():
+                have, demands = self.chosen[deployment_id], self.demands[deployment_id]
                 for name in self.weights[deployment_id]:
-                    have = self.chosen[deployment_id]
-                    if name not in site.running or name in have:
+                    if name in have or name not in site.running:
                         continue
-                    for index in site.options(name):
+                    for index in site.candidates(name, self.paid_of):
                         if not self.closes(deployment_id, name, index):
                             continue
                         if site.free(name, index):      # nothing to mend: no search needed
                             bundle = self.joins(deployment_id, {name: index})
                             if bundle and not self.fits(bundle):
                                 bundle = None
-                        elif not have and (bundle := self.search(site, name, index)) \
-                                and self.fits(bundle):
-                            pass
-                        elif self.allowance[0] > 0:
-                            bundle = site.solve({name: index}, have, self.slots - self.used,
-                                                self.price, self.allowance)
-                        else:
+                        elif any(not start <= index < end
+                                 for start, end in demands.get(name, ())):
                             continue
+                        else:
+                            bundle = site.solve({name: index}, have, self.slots - self.used,
+                                                self.price, paid=self.paid_of, exact=True)
                         if bundle is not None:
                             self.take(deployment_id, bundle)
                             added = True
@@ -476,8 +478,9 @@ def plan(fleet: Fleet, day: int, slots: int) -> list[dict]:
     planner = Planner(fleet, day, slots)
     planner.closing()
     planner.riders()
-    planner.allowance = [RULE_4_ALLOWANCE]
+    planner.allowance = [TOGETHER_ALLOWANCE]
     planner.together()
     planner.complete()
     planner.move_on()
+    planner.complete()      # what moving on has paid for may have made a set fit
     return planner.upgrades()

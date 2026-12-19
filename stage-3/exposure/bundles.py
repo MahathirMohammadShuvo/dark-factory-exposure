@@ -196,23 +196,48 @@ class Site:
                 return False
         return True
 
+    def candidates(self, name, paid: dict) -> list[int]:
+        """`options`, and the releases of `name` already on the plan: one of those costs no
+        slot, so it is not the same as a newer release that otherwise does what it does."""
+        found = self.options(name)
+        extra = [i for i in paid.get(name, ())
+                 if i > self.running[name] and i not in found]
+        return extra + found if extra else found
+
     def solve(self, asked: dict, fixed: dict, budget: int, price,
-              allowance: list | None = None) -> dict | None:
-        """The cheapest set of further upgrades, holding `asked`, that rule 3 lets join the
-        `fixed` ones, at a `price` of at most `budget`; None when there is none. `allowance`
-        holds the number of sets that searches may still look at between them, and is run
-        down."""
+              allowance: list | None = None, paid: dict | None = None,
+              exact: bool = False) -> dict | None:
+        """A set of further upgrades, holding `asked`, that rule 3 lets join the `fixed` ones,
+        at a `price` of at most `budget`; None when there is none.
+
+        With `exact`, the search is exhaustive and answers with the first set it meets: only
+        sets that cost more than `budget` are cut, so None means that nothing fits (rule 4).
+        Otherwise it looks for the cheapest and gives up after a while, `allowance` holding the
+        number of sets that such searches may still look at between them."""
         if any(name in fixed for name in asked):
             return None
-        catalog = self.catalog
-        if allowance is not None and allowance[0] <= 0:
+        catalog, paid = self.catalog, paid or {}
+        if not exact and allowance is not None and allowance[0] <= 0:
             return None
-        best, limit, steps, seen = None, budget + 1, 0, set()
-        most = MOST_STEPS if allowance is None else min(MOST_STEPS, allowance[0])
+        # A refusal that no price had a part in stands for every deployment whose packages
+        # bound to these run, and already have on the plan, the same releases.
+        refusal = None
+        if exact:
+            around = self.around(next(iter(asked)))
+            refusal = (tuple(asked.items()), around,
+                       tuple((n, fixed[n]) for n, _ in around if n in fixed))
+            if refusal in catalog.refused:
+                return None
+        best, limit, steps, seen, priced_out = None, budget + 1, 0, set(), False
+        if exact:
+            most = float("inf")
+        else:
+            most = MOST_STEPS if allowance is None else min(MOST_STEPS, allowance[0])
         stack = [(dict(asked), sum(price(n, i) for n, i in asked.items()))]
         while stack and steps < most:
             moved, cost = stack.pop()
             if cost >= limit:
+                priced_out = True
                 continue
             state = frozenset(moved.items())
             if state in seen:
@@ -223,6 +248,8 @@ class Site:
             broken = list(self.violations(together))
             if not broken:
                 best, limit = moved, cost
+                if exact:
+                    break
                 continue
             demands: dict = {}
             for name, index in together.items():
@@ -233,11 +260,11 @@ class Site:
             for holder, required, start, end in broken:
                 further = []
                 if required in self.running and required not in together:
-                    further += [(required, i) for i in self.options(required)
+                    further += [(required, i) for i in self.candidates(required, paid)
                                 if start <= i < end
                                 and self.agrees(required, i, together, demands)]
                 if holder not in together:
-                    further += [(holder, i) for i in self.options(holder)
+                    further += [(holder, i) for i in self.candidates(holder, paid)
                                 if self.agrees(holder, i, together, demands)]
                 if fewest is None or len(further) < len(fewest):
                     fewest = further
@@ -246,6 +273,9 @@ class Site:
             # pushed in reverse, so that the newest is tried first
             for name, index in reversed(fewest):
                 stack.append(({**moved, name: index}, cost + price(name, index)))
-        if allowance is not None:
+        if exact:
+            if best is None and not priced_out:
+                catalog.refused.add(refusal)
+        elif allowance is not None:
             allowance[0] -= steps
         return best
