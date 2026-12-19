@@ -1,38 +1,97 @@
-"""The stage-2 starting policy ("A starting policy" of stage-2.md), written out here so the
-baseline stays measurable whatever the service's planner does: §14, with versions in their
-ecosystem's order, slots counted as in "Plans", no frozen deployment and no yanked release."""
+"""The stage-3 starting policy ("A starting policy" of stage-3.md), written out here so the
+baseline stays measurable whatever the service's planner does: §14 with versions in their
+ecosystem's order, stage 2's slots, no frozen deployment and no yanked release, and an upgrade
+added only when rule 3 allows it to join the plan.
+
+It asks the service's own validator (`upgrade_set_allowed`) what rule 3 allows. Looking for the
+set with the fewest upgrades uses the planner's search, `exposure.bundles`."""
+from exposure.bundles import Site
 from exposure.domain import weight
+from exposure.planner import Catalog
 
 
 def plan(fleet, day, slots):
-    ranked = []
-    for deployment_id in fleet.deployment_ids:
-        deployment = fleet.deployments[deployment_id]
-        if day % 7 not in deployment.windows or deployment.is_frozen(day):
-            continue
+    catalog = Catalog(fleet)
+    ranked, chosen, sites = [], {}, {}
+    for deployment in fleet.deployments_in_window(day):
+        d = deployment.deployment_id
+        chosen[d] = {}
+        sites[d] = Site({name: catalog[name].index(release.key)
+                         for name, release in deployment.packages.items()}, catalog)
         for advisory_id, (_, fix_by) in deployment.exposures.items():
             advisory = fleet.advisories[advisory_id]
             heaviness = weight(deployment.criticality, advisory.severity, advisory.exploited_day,
                                day, fix_by)
-            ranked.append((-heaviness, deployment_id, advisory_id))
-    upgrades, done, shared, used = [], set(), set(), 0
-    for _, deployment_id, advisory_id in sorted(ranked):
+            ranked.append((-heaviness, d, advisory_id))
+    ranked.sort()
+    paid, used = set(), 0
+
+    def cost(bundle):
+        return sum(0 if n[0] != "plain" and (n, i) in paid else 1 for n, i in bundle.items())
+
+    def take(d, bundle):
+        nonlocal used
+        used += cost(bundle)
+        paid.update((n, i) for n, i in bundle.items() if n[0] != "plain")
+        chosen[d].update(bundle)
+
+    found_closers, found_sets = {}, {}     # both only save time
+
+    def closers(d, advisory_id):
+        if (d, advisory_id) not in found_closers:
+            found_closers[d, advisory_id] = look_up(d, advisory_id)
+        return found_closers[d, advisory_id]
+
+    def look_up(d, advisory_id):
         advisory = fleet.advisories[advisory_id]
-        package = advisory.package
-        if (deployment_id, package) in done:
+        package = catalog[advisory.package]
+        bit = package.bit[advisory_id]
+        return advisory.package, [i for i in package.usable
+                                  if i > sites[d].running[advisory.package]
+                                  and not package.masks[i] & bit]
+
+    def allowed(d, bundle):
+        upgrades = {n: catalog[n].releases[i] for n, i in {**chosen[d], **bundle}.items()}
+        return fleet.upgrade_set_allowed(fleet.deployments[d], upgrades, day)
+
+    while True:
+        added = False
+        for _, d, advisory_id in ranked:
+            name, indexes = closers(d, advisory_id)
+            if name in chosen[d]:
+                continue
+            for index in indexes:           # oldest first
+                if cost({name: index}) <= slots - used and allowed(d, {name: index}):
+                    take(d, {name: index})
+                    added = True
+                    break
+        if added:
             continue
-        running = fleet.deployments[deployment_id].packages[package].key
-        for release in fleet.releases[package]:  # oldest first
-            if release.key <= running or advisory.covers(release.key) \
-                    or fleet.is_yanked(package, release.key):
+        for _, d, advisory_id in ranked:
+            name, indexes = closers(d, advisory_id)
+            if name in chosen[d]:
                 continue
-            free = package[0] != "plain" and (package, release.key) in shared
-            if not free and used >= slots:
-                continue
-            used += not free
-            shared.add((package, release.key))
-            done.add((deployment_id, package))
-            upgrades.append({"deployment_id": deployment_id, "ecosystem": package[0],
-                             "package": package[1], "version": release.text})
+            best = None
+            for index in indexes:
+                if sites[d].free(name, index):   # alone it was refused, and nothing to mend
+                    continue
+                # which sets exist depends only on what this deployment already has
+                asked = (d, name, index, len(chosen[d]))
+                if asked not in found_sets:
+                    found_sets[asked] = sites[d].solve({name: index}, chosen[d], 30,
+                                                       lambda *_: 1)
+                bundle = found_sets[asked]
+                if bundle and cost(bundle) <= slots - used and \
+                        (best is None or len(bundle) < len(best)):
+                    best = bundle
+                    if len(best) == 2:
+                        break
+            if best:
+                take(d, best)
+                added = True
+                break
+        if not added:
             break
-    return upgrades
+    return [{"deployment_id": d, "ecosystem": n[0], "package": n[1],
+             "version": catalog[n].releases[i].text}
+            for d, bundle in chosen.items() for n, i in sorted(bundle.items())]

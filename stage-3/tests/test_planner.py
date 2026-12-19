@@ -1,9 +1,11 @@
 """The plan of a day: rules 3 and 4 of spec §1 with stage 2's slots, yanks and freezes, and what
 the planner prefers."""
+import itertools
 import random
 import time
 
-from exposure.domain import Fleet, Version
+from exposure.bundles import SEARCHED_IN_FULL
+from exposure.domain import Fleet, Requirement, Version
 from exposure.planner import plan
 from exposure.versions import order
 from test_domain_support import FEED, OPS, SCANNER, Service, reset_body
@@ -306,3 +308,183 @@ def test_S2_R13_no_free_ride_onto_a_release_that_opens_more_than_it_closes():
     # 2.0.0 carries an advisory of its own: d1 takes the clean 1.5.0 and d2 stays where it is.
     assert [(u["deployment_id"], u["version"]) for u in upgrades_of(service, 0, 5)] == [
         ("d1", "1.5.0")]
+
+
+# ---- stage 3: requirements (rule 3, third sentence, and rule 4 by sets) --------------------
+
+def needing(service, ecosystem, package, version, *requires):
+    """Releases `package` `version`; `requires` are (package, introduced, fixed)."""
+    service.ok(FEED, "POST", "/releases", {
+        "ecosystem": ecosystem, "package": package, "version": version, "day": 0,
+        "requires": [{"package": p, "range": {"introduced": low, "fixed": high}}
+                     for p, low, high in requires]})
+
+
+def the_spec_example(ecosystem="wren") -> Service:
+    """Stage 3 "Plans": libz, api and worker at 1.0.0, and only all three together close the
+    exposure."""
+    service = Service(("d1", "t1", 3, EVERY_DAY))
+    for version in ("1.0.0", "1.1.0", "2.0.0"):
+        needing(service, ecosystem, "libz", version)
+    needing(service, ecosystem, "api", "1.0.0", ("libz", None, "1.1.0"))
+    needing(service, ecosystem, "api", "2.0.0", ("libz", "1.1.0", None))
+    needing(service, ecosystem, "worker", "1.0.0", ("libz", None, "1.1.0"))
+    needing(service, ecosystem, "worker", "2.0.0", ("libz", "1.1.0", "2.0.0"))
+    advise(service, "A1", ecosystem, "libz", [(None, "1.1.0")])
+    scan(service, "d1", (ecosystem, "libz", "1.0.0"), (ecosystem, "api", "1.0.0"),
+         (ecosystem, "worker", "1.0.0"))
+    return service
+
+
+def test_S3_R6_three_slots_move_both_clients_and_the_library_together():
+    for ecosystem in ("wren", "plain"):
+        upgrades = upgrades_of(the_spec_example(ecosystem), 0, 3)
+        assert {(u["package"], u["version"]) for u in upgrades} == {
+            ("api", "2.0.0"), ("libz", "1.1.0"), ("worker", "2.0.0")}
+
+
+def test_S3_R6_with_two_slots_no_set_fits_and_nothing_is_broken_to_fill_them():
+    assert upgrades_of(the_spec_example(), 0, 2) == []
+
+
+def _releases_of(fleet, package, running):
+    return [r for r in fleet.releases[package]
+            if r.key > running.key and not fleet.is_yanked(package, r.key)]
+
+
+def _closing_set_exists(fleet, deployment, day, chosen, used, slots, paid, target) -> bool:
+    """Every way of moving the deployment's other packages, tried one by one."""
+    free = [p for p in deployment.packages if p not in chosen]
+    choices = [[None] + _releases_of(fleet, p, deployment.packages[p]) for p in free]
+    for combination in itertools.product(*choices):
+        extra = {p: v for p, v in zip(free, combination) if v is not None}
+        advisory = fleet.advisories[target]
+        moved = extra.get(advisory.package)
+        if moved is None or advisory.covers(moved.key):
+            continue
+        cost = sum(0 if p[0] != "plain" and (p, v.key) in paid else 1 for p, v in extra.items())
+        if used + cost <= slots and fleet.upgrade_set_allowed(deployment, {**chosen, **extra},
+                                                             day):
+            return True
+    return False
+
+
+def _random_requiring_service(seed: int) -> Service:
+    rng = random.Random(seed)
+    ecosystem = rng.choice(("plain", "wren"))
+    service = Service(*[(f"d{i}", "t1", rng.randint(1, 5),
+                         sorted(rng.sample(EVERY_DAY, rng.randint(2, 7))))
+                        for i in range(4)])
+    names = ["liba", "libb", "libc", "libd"]
+    versions = ["1.0.0", "1.1.0", "2.0.0", "3.0.0"]
+    for name in names:
+        for version in versions:
+            wanted = []
+            for other in rng.sample([n for n in names if n != name], rng.choice((0, 0, 1, 2))):
+                low, high = sorted(rng.sample(range(4), 2))
+                wanted.append((other, None if rng.random() < 0.5 else versions[low],
+                               None if rng.random() < 0.4 else versions[high]))
+            needing(service, ecosystem, name, version, *wanted)
+    for number in range(6):
+        low = rng.randrange(1, 4)
+        advise(service, f"A{number}", ecosystem, rng.choice(names), [(None, versions[low])],
+               rng.randint(0, 100))
+    for deployment_id in service.fleet.deployment_ids:
+        scan(service, deployment_id, *[(ecosystem, name, rng.choice(versions[:3]))
+                                       for name in rng.sample(names, rng.randint(1, 4))])
+    return service
+
+
+def test_S3_R5_R6_every_plan_keeps_requirements_and_is_short_only_when_no_set_would_close():
+    for seed in range(600):
+        service = _random_requiring_service(seed)
+        fleet, day, slots = service.fleet, seed % 7, seed % 9
+        upgrades = plan(fleet, day, slots)
+        assert slots_taken(upgrades) <= slots, seed
+        chosen: dict = {}
+        for upgrade in upgrades:
+            package = (upgrade["ecosystem"], upgrade["package"])
+            release = fleet.released(package, order(upgrade["ecosystem"], upgrade["version"]))
+            mine = chosen.setdefault(upgrade["deployment_id"], {})
+            assert package not in mine, seed
+            mine[package] = release
+        for deployment_id, mine in chosen.items():
+            assert fleet.upgrade_set_allowed(fleet.deployments[deployment_id], mine, day), seed
+        used = slots_taken(upgrades)
+        if used == slots:
+            continue
+        paid = {(p, v.key) for mine in chosen.values() for p, v in mine.items()}
+        for deployment in fleet.deployments_in_window(day):
+            mine = chosen.get(deployment.deployment_id, {})
+            for advisory_id in deployment.exposures:
+                if fleet.advisories[advisory_id].package in mine:
+                    continue
+                assert not _closing_set_exists(fleet, deployment, day, mine, used, slots, paid,
+                                               advisory_id), (seed, deployment.deployment_id,
+                                                              advisory_id)
+
+
+def test_S3_R6_a_full_fleet_with_requirements_is_planned_in_time():
+    """300 deployments of 30 packages, each release of a client requiring two libraries."""
+    deployments = [(f"d{i:03}", "t1", 1 + i % 5, EVERY_DAY) for i in range(300)]
+    fleet = Fleet.from_reset(reset_body(*deployments))
+    versions = [_version(patch) for patch in range(20)]
+    libraries = [("wren", f"lib{i:02}") for i in range(40)]
+    clients = [("wren", f"app{i:02}") for i in range(60)]
+    rng = random.Random(3)
+    for name in libraries:
+        for version in versions:
+            fleet.release(name, version)
+    wants = {}
+    for name in clients:
+        wants[name] = rng.sample(libraries, 2)
+        for number, version in enumerate(versions):
+            fleet.release(name, version, tuple(
+                Requirement(library, versions[max(0, number - 3)],
+                            versions[min(19, number + 4)]) for library in wants[name]))
+    for deployment_id in fleet.deployment_ids:
+        running = {name: versions[2] for name in rng.sample(clients, 10)}
+        for name in list(running):
+            for library in wants[name]:
+                running[library] = versions[2]
+        fleet.scan(deployment_id, running, 0)
+    for number in range(600):
+        fleet.publish(f"A{number:03}", libraries[number % 40],
+                      ((None, versions[3 + number % 15]),), number % 101, 100, 0)
+    started = time.perf_counter()
+    plan(fleet, 0, 18)
+    assert time.perf_counter() - started < 4  # a guard against blow-ups; see the container figures
+    started = time.perf_counter()
+    plan(fleet, 0, 1000)
+    assert time.perf_counter() - started < 4  # a guard against blow-ups; see the container figures
+
+
+def _tangle(size: int, satisfiable: bool) -> Service:
+    """One deployment of `size` wren packages tied in a chain: `p0` requires nothing and each
+    `p<n>` requires `p<n-1>` at exactly its own generation, so the exposed `p0` can only move
+    when all of them do. Without `satisfiable`, the last one has no release that follows."""
+    service = Service(("d1", "t1", 3, EVERY_DAY))
+    names = [f"p{n}" for n in range(size)]
+    for number, name in enumerate(names):
+        for generation in range(1, 4):
+            if not satisfiable and number == size - 1 and generation > 1:
+                continue
+            wanted = () if not number else (
+                (names[number - 1], f"{generation}.0.0", f"{generation}.5.0"),)
+            needing(service, "wren", name, f"{generation}.0.0", *wanted)
+    advise(service, "A1", "wren", "p0", [(None, "2.0.0")])
+    scan(service, "d1", *[("wren", name, "1.0.0") for name in names])
+    return service
+
+
+def test_S3_R6_D32_a_tangle_of_the_largest_size_searched_in_full_is_answered_exactly():
+    size = SEARCHED_IN_FULL
+    upgrades = upgrades_of(_tangle(size, satisfiable=True), 0, size)
+    assert sorted(u["package"] for u in upgrades) == sorted(f"p{n}" for n in range(size))
+    assert upgrades_of(_tangle(size, satisfiable=True), 0, size - 1) == []
+    assert upgrades_of(_tangle(size, satisfiable=False), 0, size) == []
+
+
+def test_S3_R6_D32_a_tangle_beyond_it_is_still_answered_when_it_fits_the_budget():
+    size = 3 * SEARCHED_IN_FULL
+    assert len(upgrades_of(_tangle(size, satisfiable=True), 0, size)) == size
