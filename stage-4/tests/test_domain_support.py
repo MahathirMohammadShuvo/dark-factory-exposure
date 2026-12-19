@@ -50,9 +50,10 @@ class Service:
             if caller.role not in route.roles:
                 raise ApiError(403, "forbidden")
             route.check_path(self.fleet, caller, params)
-            args = route.parse(body, parse_qs(parts.query, keep_blank_values=True))
+            args = route.read(self.fleet, params, body,
+                              parse_qs(parts.query, keep_blank_values=True))
             day = args.get("day")
-            if day is not None and day < self.fleet.max_day:
+            if day is not None and day < route.oldest_day(self.fleet):
                 raise ApiError(409, "stale_time")
             status, answer = route.handle(self.fleet, caller, params, args)
         except ApiError as error:
