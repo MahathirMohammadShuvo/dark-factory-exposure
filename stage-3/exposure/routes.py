@@ -314,8 +314,8 @@ def scan(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[int, d
 
 def _readable(fleet: Fleet, as_of: int) -> None:
     """`as_of` is a day the history holds (stage 3, "Reading the past")."""
-    if not fleet.history_floor <= as_of <= fleet.max_day:
-        raise invalid(f"as_of is from {fleet.history_floor} to {fleet.max_day}")
+    if not fleet.history.floor <= as_of <= fleet.max_day:
+        raise invalid(f"as_of is from {fleet.history.floor} to {fleet.max_day}")
 
 
 def read_deployment(fleet: Fleet, caller: Caller, params: dict,
@@ -327,7 +327,8 @@ def read_deployment(fleet: Fleet, caller: Caller, params: dict,
 
 
 def change(fleet: Fleet, caller: Caller, params: dict, args: dict) -> tuple[int, dict]:
-    deployment = fleet.change(params["deployment_id"], args["criticality"], args["windows"])
+    deployment = fleet.change(params["deployment_id"], args["criticality"], args["windows"],
+                              args["day"])
     return 200, {"deployment": deployment.record()}
 
 

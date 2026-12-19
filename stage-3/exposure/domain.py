@@ -15,6 +15,7 @@ from bisect import bisect_left, bisect_right, insort
 from typing import NamedTuple
 
 from .core import ApiError, Caller
+from .history import History
 from .versions import is_id
 
 # Spec §9: (severity floor, days to fix).
@@ -232,7 +233,9 @@ class Fleet:
 
     def __init__(self) -> None:
         self.max_day = 0  # the highest accepted day; the HTTP shell raises it
-        self.history_floor = 0  # the earliest `as_of`; an import of an older stage raises it
+        # What the fleet was on earlier days; told of a deployment after whatever changes it.
+        # Its `floor` is the earliest `as_of`, raised by an import of an older stage.
+        self.history = History()
         self.deployments: dict[str, Deployment] = {}
         self.deployment_ids: list[str] = []  # sorted
         self.releases: dict[Package, list[Version]] = {}  # oldest first, text as released
@@ -285,6 +288,8 @@ class Fleet:
         fleet.deployment_ids = sorted(fleet.deployments)
         for owned in fleet._team_deployments.values():
             owned.sort()
+        for deployment_id in fleet.deployment_ids:
+            fleet.history.record(fleet.deployments[deployment_id], 0, fleet.advisories)
         return fleet
 
     def _enrol(self, caller: Caller, token: str) -> None:
@@ -369,6 +374,7 @@ class Fleet:
                 contains[key] = advisory.covers(key)
             if contains[key]:
                 self._open(deployment, advisory, day)
+                self.history.opened(deployment, day, advisory)
         return advisory
 
     def advisory(self, advisory_id: str) -> Advisory:
@@ -446,6 +452,7 @@ class Fleet:
             for advisory in holding:
                 if advisory.advisory_id not in deployment.exposures:
                     self._open(deployment, advisory, day)
+        self.history.record(deployment, day, self.advisories)
         return deployment
 
     # ---- requirements (stage 3) ----------------------------------------------------------
@@ -519,7 +526,7 @@ class Fleet:
         return True
 
     def change(self, deployment_id: str, criticality: int | None,
-               windows: list[int] | None) -> Deployment:
+               windows: list[int] | None, day: int) -> Deployment:
         deployment = self.deployment(deployment_id)
         if criticality is not None:
             for advisory_id in deployment.exposures:
@@ -529,6 +536,7 @@ class Fleet:
                 self._count(deployment, advisory_id, 1)
         if windows is not None:
             deployment.windows = list(windows)
+        self.history.record(deployment, day, self.advisories)
         return deployment
 
     # ---- exposures and risk (§9, §11) --------------------------------------------------
@@ -553,18 +561,37 @@ class Fleet:
         totals[2] += sign * deployment.criticality * advisory.severity * (
             EXPLOITED_FACTOR if exploited else 1)
 
+    def _listed(self, team_id: str | None, deployment_id: str | None) -> list[str]:
+        """The deployments an exposure list covers, sorted. A `deployment_id` that is unknown,
+        or another team's to a team, is 404."""
+        if deployment_id is not None:
+            return [self.deployment(deployment_id, team_id).deployment_id]
+        if team_id is not None:
+            return self._team_deployments.get(team_id, [])
+        return self.deployment_ids
+
+    # ---- reading the past (stage 3) ------------------------------------------------------
+
+    def exposures_at(self, as_of: int, team_id: str | None, deployment_id: str | None,
+                     after: tuple[str, str] | None, limit: int,
+                     ecosystem: str | None = None) -> tuple[list[dict], bool]:
+        """`exposures_page` as the fleet stood at the end of day `as_of`."""
+        return self.history.exposures_at(as_of, self._listed(team_id, deployment_id), after,
+                                         limit, ecosystem)
+
+    def summary_at(self, as_of: int) -> dict:
+        return self.history.summary_at(as_of)
+
+    def deployment_at(self, deployment_id: str, as_of: int) -> dict:
+        return self.history.deployment_at(deployment_id, as_of)
+
     def exposures_page(self, team_id: str | None, deployment_id: str | None,
                        after: tuple[str, str] | None, limit: int,
                        ecosystem: str | None = None) -> tuple[list[dict], bool]:
         """Up to `limit` open exposures in (deployment_id, advisory_id) order that sort after
         `after`, and whether more follow. `team_id` restricts them to that team's and
         `ecosystem` to the packages of that ecosystem."""
-        if deployment_id is not None:
-            ids = [self.deployment(deployment_id, team_id).deployment_id]
-        elif team_id is not None:
-            ids = self._team_deployments.get(team_id, [])
-        else:
-            ids = self.deployment_ids
+        ids = self._listed(team_id, deployment_id)
         rows: list[dict] = []
         for at in range(bisect_left(ids, after[0]) if after else 0, len(ids)):
             deployment = self.deployments[ids[at]]
