@@ -47,7 +47,7 @@ class Model:
             ad = self.advs[a]
             fb = opened + fix_offset(ad["severity"])
             out.append({"deployment_id": d, "advisory_id": a, "ecosystem": "plain", "package": ad["package"],
-                        "version": self.deps[d]["running"][ad["package"]], "opened_day": opened,
+                        "version": self.deps[d]["running"][ad["package"]], "via": [ad["package"]], "opened_day": opened,
                         "fix_by": fb, "exploited": ad["exploited"] is not None,
                         "overdue": self.day > fb})
         return out
