@@ -1,4 +1,8 @@
-"""The fleet and its rules (spec §3–§11).
+"""The fleet and its rules (spec §3–§11, and stage 2: ecosystems, yanks, freezes).
+
+A package is its ecosystem and its name. A version keeps the text it was written in and the
+key that places it in its ecosystem's order; equal keys are the same version, so every
+comparison and lookup goes by key and every record shows the text.
 
 Everything here is deterministic: no clock and no randomness, so replaying the same requests
 rebuilds the same state. Calls are not thread-safe; the HTTP shell serialises them.
@@ -10,12 +14,35 @@ from bisect import bisect_left, bisect_right, insort
 from typing import NamedTuple
 
 from .core import ApiError, Caller
-from .versions import Range, Version, format_version, in_ranges, is_id
+from .versions import is_id
 
 # Spec §9: (severity floor, days to fix).
 FIX_DAYS = ((90, 7), (70, 30), (40, 90), (0, 180))
 EXPLOITED_FACTOR = 10  # spec §11
 OVERDUE_FACTOR = 5  # spec §11
+
+Package = tuple[str, str]  # (ecosystem, name)
+
+
+class Version(NamedTuple):
+    """A version as one request wrote it."""
+    key: tuple  # versions.order(ecosystem, text)
+    text: str
+
+
+Range = tuple["Version | None", "Version | None"]  # (introduced, fixed)
+
+
+def in_ranges(key: tuple, ranges: tuple[Range, ...]) -> bool:
+    """Whether the version with `key` is inside any range: introduced <= it < fixed."""
+    for introduced, fixed in ranges:
+        if (introduced is None or key >= introduced.key) and (fixed is None or key < fixed.key):
+            return True
+    return False
+
+
+def label(package: Package) -> str:
+    return f"{package[0]} {package[1]}"
 
 
 def invalid(message: str) -> ApiError:
@@ -101,15 +128,20 @@ class Deployment:
         self.team_id = team_id
         self.criticality = criticality
         self.windows = windows
-        self.packages: dict[str, Version] = {}  # what the latest scan reported
+        self.packages: dict[Package, Version] = {}  # as the latest scan reported them
+        self.freezes: list[tuple[int, int]] = []  # (from, until), both frozen
         self.last_scan_day: int | None = None
         self.exposures: dict[str, Exposure] = {}  # advisory_id -> open exposure
         self.advisory_order: list[str] = []  # the keys of `exposures`, sorted
+        self.ecosystem_order: dict[str, list[str]] = {}  # the same, for one ecosystem
         # The same exposures grouped: package -> {advisory_id: Exposure}. No empty groups.
-        self.exposures_by_package: dict[str, dict[str, Exposure]] = {}
+        self.exposures_by_package: dict[Package, dict[str, Exposure]] = {}
 
     def in_window(self, day: int) -> bool:
         return day % 7 in self.windows
+
+    def is_frozen(self, day: int) -> bool:
+        return any(start <= day <= until for start, until in self.freezes)
 
     def open(self, advisory: Advisory, day: int) -> None:
         exposure = Exposure(day, fix_by_day(day, advisory.severity))
@@ -117,6 +149,7 @@ class Deployment:
         self.exposures_by_package.setdefault(advisory.package, {})[
             advisory.advisory_id] = exposure
         insort(self.advisory_order, advisory.advisory_id)
+        insort(self.ecosystem_order.setdefault(advisory.package[0], []), advisory.advisory_id)
 
     def close(self, advisory: Advisory) -> None:
         del self.exposures[advisory.advisory_id]
@@ -124,7 +157,8 @@ class Deployment:
         del group[advisory.advisory_id]
         if not group:
             del self.exposures_by_package[advisory.package]
-        del self.advisory_order[bisect_left(self.advisory_order, advisory.advisory_id)]
+        for order_ in (self.advisory_order, self.ecosystem_order[advisory.package[0]]):
+            del order_[bisect_left(order_, advisory.advisory_id)]
 
     def record(self) -> dict:
         return {
@@ -132,14 +166,15 @@ class Deployment:
             "team_id": self.team_id,
             "criticality": self.criticality,
             "windows": list(self.windows),
-            "packages": [{"package": name, "version": format_version(self.packages[name])}
-                         for name in sorted(self.packages)],
+            "packages": [{"ecosystem": package[0], "package": package[1],
+                          "version": self.packages[package].text}
+                         for package in sorted(self.packages)],
             "last_scan_day": self.last_scan_day,
         }
 
 
 class Advisory:
-    def __init__(self, advisory_id: str, package: str, ranges: tuple[Range, ...],
+    def __init__(self, advisory_id: str, package: Package, ranges: tuple[Range, ...],
                  severity: int, likelihood: int, published_day: int):
         self.advisory_id = advisory_id
         self.package = package
@@ -149,13 +184,17 @@ class Advisory:
         self.published_day = published_day
         self.exploited_day: int | None = None
 
+    def covers(self, key: tuple) -> bool:
+        return in_ranges(key, self.ranges)
+
     def record(self) -> dict:
         def spelled(version: Version | None) -> str | None:
-            return None if version is None else format_version(version)
+            return None if version is None else version.text
 
         return {
             "advisory_id": self.advisory_id,
-            "package": self.package,
+            "ecosystem": self.package[0],
+            "package": self.package[1],
             "ranges": [{"introduced": spelled(low), "fixed": spelled(high)}
                        for low, high in self.ranges],
             "severity": self.severity,
@@ -172,13 +211,14 @@ class Fleet:
         self.max_day = 0  # the highest accepted day; the HTTP shell raises it
         self.deployments: dict[str, Deployment] = {}
         self.deployment_ids: list[str] = []  # sorted
-        self.releases: dict[str, list[Version]] = {}  # package -> versions, oldest first
-        self._released: set[tuple[str, Version]] = set()  # the same, for lookup
-        # package -> {version: the advisories containing it}; a publish drops its package.
-        self._covering: dict[str, dict[Version, tuple[Advisory, ...]]] = {}
+        self.releases: dict[Package, list[Version]] = {}  # oldest first, text as released
+        self._released: dict[tuple[Package, tuple], Version] = {}  # the same, by key
+        self._yanked: set[tuple[Package, tuple]] = set()
+        # package -> {key: the advisories containing it}; a publish drops its package.
+        self._covering: dict[Package, dict[tuple, tuple[Advisory, ...]]] = {}
         self.advisories: dict[str, Advisory] = {}
-        self.advisories_by_package: dict[str, list[Advisory]] = {}
-        self.deployments_by_package: dict[str, set[str]] = {}  # who runs a package now
+        self.advisories_by_package: dict[Package, list[Advisory]] = {}
+        self.deployments_by_package: dict[Package, set[str]] = {}  # who runs a package now
         self.plans: dict[int, list[dict]] = {}  # day -> upgrades
         # Running totals of the open exposures by fix-by day, so that the summary does not
         # walk them all: fix_by -> [open, exploited, weight before the overdue factor].
@@ -244,44 +284,57 @@ class Fleet:
 
     # ---- the feed (§6, §7) -------------------------------------------------------------
 
-    def release(self, package: str, version: Version) -> None:
-        versions = self.releases.get(package, [])
-        at = bisect_left(versions, version)
-        if at < len(versions) and versions[at] == version:
+    def release(self, package: Package, version: Version) -> None:
+        if (package, version.key) in self._released:
             raise ApiError(409, "already_released",
-                           f"{package} {format_version(version)} is already released")
-        versions.insert(at, version)
-        self.releases[package] = versions
-        self._released.add((package, version))
+                           f"{label(package)} {version.text} is already released")
+        self._released[package, version.key] = version
+        insort(self.releases.setdefault(package, []), version)  # keys differ: text unused
 
-    def is_released(self, package: str, version: Version) -> bool:
-        return (package, version) in self._released
+    def released(self, package: Package, key: tuple) -> Version | None:
+        """The release that is the version with `key`, or None."""
+        return self._released.get((package, key))
 
-    def covering(self, package: str, version: Version) -> tuple[Advisory, ...]:
-        """The advisories whose ranges contain `version` of `package`."""
+    def yank(self, package: Package, version: Version) -> Version:
+        """Withdraw a release from plans; returns it as it was released."""
+        release = self.released(package, version.key)
+        if release is None:
+            raise ApiError(409, "unknown_release",
+                           f"{label(package)} {version.text} has not been released")
+        if (package, release.key) in self._yanked:
+            raise ApiError(409, "already_yanked",
+                           f"{label(package)} {release.text} is already yanked")
+        self._yanked.add((package, release.key))
+        return release
+
+    def is_yanked(self, package: Package, key: tuple) -> bool:
+        return (package, key) in self._yanked
+
+    def covering(self, package: Package, key: tuple) -> tuple[Advisory, ...]:
+        """The advisories whose ranges contain the version of `package` with `key`."""
         known = self._covering.setdefault(package, {})
-        found = known.get(version)
+        found = known.get(key)
         if found is None:
-            found = known[version] = tuple(
+            found = known[key] = tuple(
                 advisory for advisory in self.advisories_by_package.get(package, ())
-                if in_ranges(version, advisory.ranges))
+                if advisory.covers(key))
         return found
 
-    def publish(self, advisory_id: str, package: str, ranges: tuple[Range, ...], severity: int,
-                likelihood: int, day: int) -> Advisory:
+    def publish(self, advisory_id: str, package: Package, ranges: tuple[Range, ...],
+                severity: int, likelihood: int, day: int) -> Advisory:
         if advisory_id in self.advisories:
             raise ApiError(409, "already_exists", "that advisory_id is already published")
         advisory = Advisory(advisory_id, package, ranges, severity, likelihood, day)
         self.advisories[advisory_id] = advisory
         self.advisories_by_package.setdefault(package, []).append(advisory)
         self._covering.pop(package, None)
-        contains: dict[Version, bool] = {}  # many deployments run the same version
+        contains: dict[tuple, bool] = {}  # many deployments run the same version
         for deployment_id in self.deployments_by_package.get(package, ()):
             deployment = self.deployments[deployment_id]
-            version = deployment.packages[package]
-            if version not in contains:
-                contains[version] = in_ranges(version, ranges)
-            if contains[version]:
+            key = deployment.packages[package].key
+            if key not in contains:
+                contains[key] = advisory.covers(key)
+            if contains[key]:
                 self._open(deployment, advisory, day)
         return advisory
 
@@ -317,24 +370,28 @@ class Fleet:
         return found
 
     def deployments_in_window(self, day: int) -> list[Deployment]:
-        """The deployments a plan for `day` may upgrade, in deployment_id order."""
-        weekday = day % 7
+        """The deployments a plan for `day` may upgrade, in deployment_id order: `day` is in
+        their windows and they are not frozen."""
         return [deployment for deployment in map(self.deployments.__getitem__,
                                                  self.deployment_ids)
-                if weekday in deployment.windows]
+                if deployment.in_window(day) and not deployment.is_frozen(day)]
 
-    def scan(self, deployment_id: str, packages: dict[str, Version], day: int) -> Deployment:
+    def freeze(self, deployment_id: str, team_id: str | None, start: int, until: int) -> None:
+        """No plan upgrades the deployment from day `start` to day `until`."""
+        self.deployment(deployment_id, team_id).freezes.append((start, until))
+
+    def scan(self, deployment_id: str, packages: dict[Package, Version],
+             day: int) -> Deployment:
         """Replace what a deployment runs, closing and opening its exposures (§1, §9).
 
         A deployment's exposures to a package are always the advisories covering the version
         it runs (scan and publish both keep it so), so only packages that changed are looked
         at."""
         deployment = self.deployment(deployment_id)
-        if not packages.items() <= self._released:
-            package, version = next(pair for pair in packages.items()
-                                    if pair not in self._released)
-            raise ApiError(409, "unknown_release",
-                           f"{package} {format_version(version)} has not been released")
+        for package, version in packages.items():
+            if (package, version.key) not in self._released:
+                raise ApiError(409, "unknown_release",
+                               f"{label(package)} {version.text} has not been released")
         before = deployment.packages
         removed = [package for package in before if package not in packages]
         changed = [(package, version) for package, version in packages.items()
@@ -348,7 +405,7 @@ class Fleet:
         for package, version in changed:
             if package not in before:
                 self.deployments_by_package.setdefault(package, set()).add(deployment_id)
-            holding = self.covering(package, version)
+            holding = self.covering(package, version.key)
             held = deployment.exposures_by_package.get(package, {})
             for advisory_id in [a for a in held if self.advisories[a] not in holding]:
                 self._close(deployment, advisory_id)
@@ -393,9 +450,11 @@ class Fleet:
             EXPLOITED_FACTOR if exploited else 1)
 
     def exposures_page(self, team_id: str | None, deployment_id: str | None,
-                       after: tuple[str, str] | None, limit: int) -> tuple[list[dict], bool]:
+                       after: tuple[str, str] | None, limit: int,
+                       ecosystem: str | None = None) -> tuple[list[dict], bool]:
         """Up to `limit` open exposures in (deployment_id, advisory_id) order that sort after
-        `after`, and whether more follow. `team_id` restricts them to that team's."""
+        `after`, and whether more follow. `team_id` restricts them to that team's and
+        `ecosystem` to the packages of that ecosystem."""
         if deployment_id is not None:
             ids = [self.deployment(deployment_id, team_id).deployment_id]
         elif team_id is not None:
@@ -405,7 +464,8 @@ class Fleet:
         rows: list[dict] = []
         for at in range(bisect_left(ids, after[0]) if after else 0, len(ids)):
             deployment = self.deployments[ids[at]]
-            order = deployment.advisory_order
+            order = deployment.advisory_order if ecosystem is None else \
+                deployment.ecosystem_order.get(ecosystem, [])
             start = 0
             if after and deployment.deployment_id == after[0]:
                 start = bisect_right(order, after[1])
@@ -421,8 +481,9 @@ class Fleet:
         return {
             "deployment_id": deployment.deployment_id,
             "advisory_id": advisory_id,
-            "package": advisory.package,
-            "version": format_version(deployment.packages[advisory.package]),
+            "ecosystem": advisory.package[0],
+            "package": advisory.package[1],
+            "version": deployment.packages[advisory.package].text,
             "opened_day": exposure.opened_day,
             "fix_by": exposure.fix_by,
             "exploited": advisory.exploited_day is not None,
