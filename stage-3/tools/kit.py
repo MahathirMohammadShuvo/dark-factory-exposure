@@ -18,7 +18,7 @@ def test_folder() -> pathlib.Path:
     return folder
 
 
-STAGE = 2
+STAGE = 3
 
 
 def world(stage: int = STAGE):
@@ -32,6 +32,8 @@ def world(stage: int = STAGE):
 # Sizes passed to `make_quarter`, and a factor applied to each day's slots.
 PROFILES = {
     "default": ({}, 1.0),
+    "shared": ({"profile": "shared"}, 1.0),
+    "staggered": ({"profile": "staggered"}, 1.0),
     "largest": ({"deployments": 300, "teams": 20, "packages": 100, "advisories": 600,
                  "days": 180}, 1.0),
     "scarce": ({}, 0.5),
