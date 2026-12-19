@@ -48,7 +48,7 @@ ALLOWANCE = 1500    # sets the ranking's searches look at between them
 TOGETHER_ALLOWANCE = 3000  # and the joint searches before the exhaustive ones of rule 4
 # D32: what the exhaustive searches of tangles larger than `bundles.SEARCHED_IN_FULL` packages
 # may look at between them in one plan. Smaller ones are never cut short.
-LARGE_TANGLE_ALLOWANCE = 30000
+LARGE_TANGLE_ALLOWANCE = 12000
 OWN_SLOT = "plain"  # the ecosystem whose upgrades never share a slot
 
 
