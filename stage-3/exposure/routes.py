@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Callable
 
 from . import planner
@@ -126,6 +127,17 @@ def _as_of(value: str) -> int:
     return int(value)
 
 
+def _scan_entry(ecosystem: object, name: object, text: object) -> tuple[Package, Version]:
+    package = _package({"ecosystem": ecosystem, "package": name})
+    return package, _version(package[0], text)
+
+
+# Scans are most of a journal and name the same few thousand releases over and over, so a
+# replay reads each entry once. A refused entry raises and so is never held; only strings
+# come here, since other JSON values may be unhashable.
+_known_scan_entry = lru_cache(maxsize=1 << 14)(_scan_entry)
+
+
 # ---- parsers -----------------------------------------------------------------------------
 
 def no_query(body: dict, query: dict) -> dict:
@@ -185,10 +197,13 @@ def parse_scan(body: dict, query: dict) -> dict:
         # Scans are most of a journal: a well-formed row skips the field-by-field check.
         if not (isinstance(row, dict) and row.keys() in _SCAN_ROWS):
             check_fields(row, ("package", "version"), ("ecosystem",), what="a package")
-        package = _package(row)
+        ecosystem, name, text = row.get("ecosystem", "plain"), row["package"], row["version"]
+        read = _known_scan_entry if type(ecosystem) is type(name) is type(text) is str \
+            else _scan_entry
+        package, version = read(ecosystem, name, text)
         if package in packages:
             raise invalid("a package is listed twice")
-        packages[package] = _version(package[0], row["version"])
+        packages[package] = version
     return {"packages": packages, "day": _day(body)}
 
 
