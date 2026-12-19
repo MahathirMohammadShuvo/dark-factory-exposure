@@ -322,6 +322,9 @@ class App:
             return state
         finally:
             if collecting:
+                # What replay built lives as long as the state and holds no cycles: set it
+                # aside, or the first collection afterwards walks all of it.
+                gc.freeze()
                 gc.enable()
 
     @staticmethod

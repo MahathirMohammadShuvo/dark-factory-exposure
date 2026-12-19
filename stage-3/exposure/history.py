@@ -7,10 +7,14 @@ is the one that day ended with.
 
 A deployment handed to `record` or `opened` is read as it is at that moment:
 `deployment_id`, `team_id`, `criticality`, `windows`, `last_scan_day`,
-`packages` ({(ecosystem, name): version with `.text`}), `exposures` ({advisory_id: a new
-object for each opening, with `opened_day` and `fix_by`}) and `via`
-({(ecosystem, name): package names}). Advisories are kept by reference: only their
-`exploited_day` ever changes, and it says by itself since when.
+`packages` ({(ecosystem, name): version with `.text`}), `via`
+({(ecosystem, name): package names}), `exposures` ({advisory_id: object with `fix_by`}) and
+`exposures_by_package` ({(ecosystem, name): the advisory ids of its exposures}).
+
+`packages` and `via` are replaced when they change, never altered in place: the history keeps
+the dicts themselves and compares old with new, so recording costs what changed, not what the
+deployment holds. Advisories are kept by reference: only their `exploited_day` ever changes,
+and it says by itself since when.
 """
 from __future__ import annotations
 
@@ -45,11 +49,10 @@ class _Dated:
 class _Opening:
     """One exposure, from the day it opened to the day it closed."""
 
-    __slots__ = ("advisory", "exposure", "opened", "closed", "fix_by", "state")
+    __slots__ = ("advisory", "opened", "closed", "fix_by", "state")
 
     def __init__(self, advisory, exposure, day: int):
         self.advisory = advisory
-        self.exposure = exposure          # the domain's object: a new one is a new exposure
         self.opened = day
         self.closed: int | None = None
         self.fix_by: int = exposure.fix_by
@@ -66,9 +69,10 @@ class _Past:
         self.team_id = team_id
         self.criticality = _Dated()
         self.windows = _Dated()
-        self.packages = _Dated()          # ((ecosystem, name, version text), ...), in order
+        self.packages = _Dated()          # the domain's `packages` dicts
         self.last_scan_day = _Dated()
-        self.seen_packages = None         # the domain's dict last read: a scan makes a new one
+        self.seen_packages: dict = {}     # the dicts last recorded
+        self.seen_via: dict = {}
         self.open: dict[str, _Opening] = {}
         self.openings: dict[str, list[_Opening]] = {}     # advisory_id -> oldest first
         self.order: list[str] = []                        # the keys of `openings`, sorted
@@ -92,27 +96,32 @@ class History:
         past.windows.set(day, self._one(tuple(deployment.windows)))
         if deployment.last_scan_day is not None:
             past.last_scan_day.set(day, deployment.last_scan_day)
-        if deployment.packages is not past.seen_packages:
-            past.seen_packages = deployment.packages
-            past.packages.set(day, tuple(
-                self._one((ecosystem, name, version.text))
-                for (ecosystem, name), version in sorted(deployment.packages.items())))
-        now = deployment.exposures
-        for advisory_id in [a for a, opening in past.open.items()
-                            if now.get(a) is not opening.exposure]:
-            past.open.pop(advisory_id).closed = day
-        states: dict = {}            # package -> (version text, via), read once per package
-        for advisory_id, exposure in now.items():
-            opening = past.open.get(advisory_id)
-            if opening is None:
-                self._open(past, deployment, day, advisories[advisory_id], exposure)
+        packages, via = deployment.packages, deployment.via
+        changed: set = set()          # packages whose version or via is not as last recorded
+        if packages is not past.seen_packages:
+            old = past.seen_packages
+            changed.update(p for p, version in packages.items() if old.get(p) != version)
+            past.packages.set(day, packages)
+            past.seen_packages = packages
+        if via is not past.seen_via:
+            old = past.seen_via
+            changed.update(p for p, names in via.items() if old.get(p) != names)
+            past.seen_via = via
+        now, held = deployment.exposures, past.open
+        for advisory_id in held.keys() - now.keys():
+            held.pop(advisory_id).closed = day
+        for package in changed:
+            group = deployment.exposures_by_package.get(package)
+            if not group:
                 continue
-            package = opening.advisory.package
-            state = states.get(package)
-            if state is None:
-                state = states[package] = self._state(deployment, package)
-            if opening.state.values[-1] != state:
-                opening.state.set(day, state)
+            state = self._state(deployment, package)
+            for advisory_id in group:
+                opening = held.get(advisory_id)
+                if opening is not None and opening.state.values[-1] != state:
+                    opening.state.set(day, state)
+        if len(now) != len(held):
+            for advisory_id in sorted(now.keys() - held.keys()):
+                self._open(past, deployment, day, advisories[advisory_id], now[advisory_id])
 
     def opened(self, deployment, day: int, advisory) -> None:
         """Note that `advisory`, published on `day`, opened an exposure on `deployment`."""
@@ -207,8 +216,9 @@ class History:
             "team_id": past.team_id,
             "criticality": past.criticality.at(day),
             "windows": list(past.windows.at(day)),
-            "packages": [{"ecosystem": ecosystem, "package": name, "version": version}
-                         for ecosystem, name, version in past.packages.at(day) or ()],
+            "packages": [{"ecosystem": package[0], "package": package[1],
+                          "version": version.text}
+                         for package, version in sorted((past.packages.at(day) or {}).items())],
             "last_scan_day": past.last_scan_day.at(day),
         }
 

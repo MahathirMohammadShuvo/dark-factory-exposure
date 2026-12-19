@@ -17,8 +17,8 @@ class Version(NamedTuple):
 
 
 class Exposure:
-    def __init__(self, opened_day, fix_by):
-        self.opened_day, self.fix_by = opened_day, fix_by
+    def __init__(self, opened_day, fix_by, package=("plain", "p")):
+        self.opened_day, self.fix_by, self.package = opened_day, fix_by, package
 
 
 @dataclass
@@ -35,6 +35,13 @@ class Deployment:
         self.criticality, self.windows = 3, [0, 1]
         self.packages, self.exposures, self.via = {}, {}, {}
         self.last_scan_day = None
+
+    @property
+    def exposures_by_package(self):
+        groups = {}
+        for advisory_id, exposure in self.exposures.items():
+            groups.setdefault(exposure.package, []).append(advisory_id)
+        return groups
 
 
 class World:
@@ -58,7 +65,8 @@ class World:
         return running is not None and running.text in self.affected[advisory.advisory_id]
 
     def open(self, deployment, advisory):
-        deployment.exposures[advisory.advisory_id] = Exposure(self.day, self.day + 7)
+        deployment.exposures = {**deployment.exposures, advisory.advisory_id: Exposure(
+            self.day, self.day + 7, advisory.package)}
 
     def publish(self):
         advisory_id = f"A{len(self.advisories):04}"
@@ -84,7 +92,8 @@ class World:
                 if advisory.advisory_id not in deployment.exposures:
                     self.open(deployment, advisory)
             else:
-                deployment.exposures.pop(advisory.advisory_id, None)
+                deployment.exposures = {a: e for a, e in deployment.exposures.items()
+                                        if a != advisory.advisory_id}
         self.history.record(deployment, self.day, self.advisories)
 
     def change(self):
@@ -218,7 +227,7 @@ def test_S3_R8_reads_stay_quick_at_full_volume():
         for advisory in advisories.values():
             if advisory.package in deployment.packages and advisory.advisory_id not in kept \
                     and rng.random() < 0.3:
-                kept[advisory.advisory_id] = Exposure(day, day + 30)
+                kept[advisory.advisory_id] = Exposure(day, day + 30, advisory.package)
         deployment.exposures = kept
         history.record(deployment, day, advisories)
 
