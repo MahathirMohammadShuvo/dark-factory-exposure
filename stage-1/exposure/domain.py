@@ -173,6 +173,9 @@ class Fleet:
         self.deployments: dict[str, Deployment] = {}
         self.deployment_ids: list[str] = []  # sorted
         self.releases: dict[str, list[Version]] = {}  # package -> versions, oldest first
+        self._released: set[tuple[str, Version]] = set()  # the same, for lookup
+        # package -> {version: the advisories containing it}; a publish drops its package.
+        self._covering: dict[str, dict[Version, tuple[Advisory, ...]]] = {}
         self.advisories: dict[str, Advisory] = {}
         self.advisories_by_package: dict[str, list[Advisory]] = {}
         self.deployments_by_package: dict[str, set[str]] = {}  # who runs a package now
@@ -249,11 +252,20 @@ class Fleet:
                            f"{package} {format_version(version)} is already released")
         versions.insert(at, version)
         self.releases[package] = versions
+        self._released.add((package, version))
 
     def is_released(self, package: str, version: Version) -> bool:
-        versions = self.releases.get(package, [])
-        at = bisect_left(versions, version)
-        return at < len(versions) and versions[at] == version
+        return (package, version) in self._released
+
+    def covering(self, package: str, version: Version) -> tuple[Advisory, ...]:
+        """The advisories whose ranges contain `version` of `package`."""
+        known = self._covering.setdefault(package, {})
+        found = known.get(version)
+        if found is None:
+            found = known[version] = tuple(
+                advisory for advisory in self.advisories_by_package.get(package, ())
+                if in_ranges(version, advisory.ranges))
+        return found
 
     def publish(self, advisory_id: str, package: str, ranges: tuple[Range, ...], severity: int,
                 likelihood: int, day: int) -> Advisory:
@@ -262,9 +274,14 @@ class Fleet:
         advisory = Advisory(advisory_id, package, ranges, severity, likelihood, day)
         self.advisories[advisory_id] = advisory
         self.advisories_by_package.setdefault(package, []).append(advisory)
+        self._covering.pop(package, None)
+        contains: dict[Version, bool] = {}  # many deployments run the same version
         for deployment_id in self.deployments_by_package.get(package, ()):
             deployment = self.deployments[deployment_id]
-            if in_ranges(deployment.packages[package], ranges):
+            version = deployment.packages[package]
+            if version not in contains:
+                contains[version] = in_ranges(version, ranges)
+            if contains[version]:
                 self._open(deployment, advisory, day)
         return advisory
 
@@ -307,30 +324,37 @@ class Fleet:
                 if weekday in deployment.windows]
 
     def scan(self, deployment_id: str, packages: dict[str, Version], day: int) -> Deployment:
-        """Replace what a deployment runs, closing and opening its exposures (§1, §9)."""
+        """Replace what a deployment runs, closing and opening its exposures (§1, §9).
+
+        A deployment's exposures to a package are always the advisories covering the version
+        it runs (scan and publish both keep it so), so only packages that changed are looked
+        at."""
         deployment = self.deployment(deployment_id)
-        for package, version in packages.items():
-            if not self.is_released(package, version):
-                raise ApiError(409, "unknown_release",
-                               f"{package} {format_version(version)} has not been released")
-        for package in deployment.packages:
-            if package not in packages:
-                self.deployments_by_package[package].discard(deployment_id)
-        for package in packages:
-            self.deployments_by_package.setdefault(package, set()).add(deployment_id)
+        if not packages.items() <= self._released:
+            package, version = next(pair for pair in packages.items()
+                                    if pair not in self._released)
+            raise ApiError(409, "unknown_release",
+                           f"{package} {format_version(version)} has not been released")
+        before = deployment.packages
+        removed = [package for package in before if package not in packages]
+        changed = [(package, version) for package, version in packages.items()
+                   if before.get(package) != version]
+        for package in removed:
+            self.deployments_by_package[package].discard(deployment_id)
+            for advisory_id in list(deployment.exposures_by_package.get(package, ())):
+                self._close(deployment, advisory_id)
         deployment.packages = dict(packages)
         deployment.last_scan_day = day
-
-        holding = {}
-        for package, version in packages.items():
-            for advisory in self.advisories_by_package.get(package, ()):
-                if in_ranges(version, advisory.ranges):
-                    holding[advisory.advisory_id] = advisory
-        for advisory_id in [a for a in deployment.exposures if a not in holding]:
-            self._close(deployment, advisory_id)
-        for advisory_id, advisory in holding.items():
-            if advisory_id not in deployment.exposures:
-                self._open(deployment, advisory, day)
+        for package, version in changed:
+            if package not in before:
+                self.deployments_by_package.setdefault(package, set()).add(deployment_id)
+            holding = self.covering(package, version)
+            held = deployment.exposures_by_package.get(package, {})
+            for advisory_id in [a for a in held if self.advisories[a] not in holding]:
+                self._close(deployment, advisory_id)
+            for advisory in holding:
+                if advisory.advisory_id not in deployment.exposures:
+                    self._open(deployment, advisory, day)
         return deployment
 
     def change(self, deployment_id: str, criticality: int | None,
