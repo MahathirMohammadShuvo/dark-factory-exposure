@@ -4,6 +4,9 @@ transfer (§13) and durability.
 The domain is given to `App` as a route table and a fleet factory. A route has `method`,
 `pattern`, `roles`, `idempotent`, `check_path(fleet, caller, params)`,
 `parse(body, query) -> args` and `handle(fleet, caller, params, args) -> (status, json)`.
+It may also have `read(fleet, params, body, query) -> args`, used instead of `parse` where
+reading a body depends on what the path names, and `oldest_day(fleet)`, the earliest `day`
+it accepts (without it: the highest accepted one).
 A fleet has `caller_for_token(token)` and `max_day`.
 
 On replay (restart or import) the successful requests run through `handle` again, with
@@ -124,6 +127,17 @@ def _not_found() -> ApiError:
     return ApiError(404, "not_found", "no such resource")
 
 
+def _arguments(route, fleet, params: dict, body: dict, query: dict) -> dict:
+    read = getattr(route, "read", None)
+    return route.parse(body, query) if read is None else read(fleet, params, body, query)
+
+
+def _oldest_day(route, fleet) -> int:
+    """The lowest `day` the request may carry (§3; a scan may be late, D35)."""
+    oldest = getattr(route, "oldest_day", None)
+    return fleet.max_day if oldest is None else oldest(fleet)
+
+
 def _bearer(header: str | None) -> str | None:
     """The token of an `Authorization: Bearer <token>` header."""
     if header is None:
@@ -210,7 +224,7 @@ class App:
     def _read(self, route, params, caller, query) -> Reply:
         fleet = self._state.fleet
         route.check_path(fleet, caller, params)
-        args = route.parse({}, query)
+        args = _arguments(route, fleet, params, {}, query)
         status, result = route.handle(fleet, caller, params, args)
         return Reply(status, _text(result).encode("utf-8"), self.journal.position)
 
@@ -236,15 +250,15 @@ class App:
             route.check_path(state.fleet, caller, params)
             if not isinstance(body, dict):
                 raise _invalid("the body must be a JSON object")
-            args = route.parse(body, query)
+            args = _arguments(route, state.fleet, params, body, query)
             if not key_ok:
                 raise _invalid("an Idempotency-Key of 1 to 200 characters is required")
             if record is not None:      # another body or path: §4 checks those first
                 raise ApiError(409, "idempotency_key_reuse",
                                "this key was used for a different request")
             day = args.get("day")
-            if day is not None and day < state.fleet.max_day:
-                raise ApiError(409, "stale_time", "the day is before one already accepted")
+            if day is not None and day < _oldest_day(route, state.fleet):
+                raise ApiError(409, "stale_time", "the day is too far behind those accepted")
             status, result = route.handle(state.fleet, caller, params, args)
             self._accept_day(state.fleet, status, day)
             response = _text(result)
@@ -341,7 +355,7 @@ class App:
         if status in SUCCESS:     # a refusal changed nothing: only its response is kept
             segments = [unquote(part) for part in header["path"].split("/")]
             route, params = self._match(header["method"], segments)
-            args = route.parse(json.loads(body), {})
+            args = _arguments(route, state.fleet, params, json.loads(body), {})
             args["replay"] = Recorded(response)
             route.check_path(state.fleet, caller, params)
             replayed, _ = route.handle(state.fleet, caller, params, args)
