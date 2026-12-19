@@ -1,4 +1,5 @@
-"""The fleet and its rules (spec §3–§11, and stage 2: ecosystems, yanks, freezes).
+"""The fleet and its rules (spec §3–§11; stage 2: ecosystems, yanks, freezes; stage 3:
+requirements between releases and the `via` of an exposure).
 
 A package is its ecosystem and its name. A version keeps the text it was written in and the
 key that places it in its ecosystem's order; equal keys are the same version, so every
@@ -39,6 +40,24 @@ def in_ranges(key: tuple, ranges: tuple[Range, ...]) -> bool:
         if (introduced is None or key >= introduced.key) and (fixed is None or key < fixed.key):
             return True
     return False
+
+
+class Requirement(NamedTuple):
+    """What a release requires of another package of its ecosystem, bounds as published."""
+    package: Package
+    introduced: Version | None
+    fixed: Version | None
+
+    def holds(self, key: tuple) -> bool:
+        """Whether the version with `key` is inside the required range."""
+        return ((self.introduced is None or key >= self.introduced.key)
+                and (self.fixed is None or key < self.fixed.key))
+
+    def record(self) -> dict:
+        return {"package": self.package[1],
+                "range": {"introduced": None if self.introduced is None else
+                          self.introduced.text,
+                          "fixed": None if self.fixed is None else self.fixed.text}}
 
 
 def label(package: Package) -> str:
@@ -129,6 +148,10 @@ class Deployment:
         self.criticality = criticality
         self.windows = windows
         self.packages: dict[Package, Version] = {}  # as the latest scan reported them
+        # From the releases it runs, and so changed only by a scan:
+        self.via: dict[Package, list[str]] = {}  # package -> the top-level packages reaching it
+        # package -> (the running package that requires it, the requirement)
+        self.dependents: dict[Package, list[tuple[Package, Requirement]]] = {}
         self.freezes: list[tuple[int, int]] = []  # (from, until), both frozen
         self.last_scan_day: int | None = None
         self.exposures: dict[str, Exposure] = {}  # advisory_id -> open exposure
@@ -209,11 +232,14 @@ class Fleet:
 
     def __init__(self) -> None:
         self.max_day = 0  # the highest accepted day; the HTTP shell raises it
+        self.history_floor = 0  # the earliest `as_of`; an import of an older stage raises it
         self.deployments: dict[str, Deployment] = {}
         self.deployment_ids: list[str] = []  # sorted
         self.releases: dict[Package, list[Version]] = {}  # oldest first, text as released
         self._released: dict[tuple[Package, tuple], Version] = {}  # the same, by key
         self._yanked: set[tuple[Package, tuple]] = set()
+        # What each release requires; releases that require nothing have no entry.
+        self._requires: dict[tuple[Package, tuple], tuple[Requirement, ...]] = {}
         # package -> {key: the advisories containing it}; a publish drops its package.
         self._covering: dict[Package, dict[tuple, tuple[Advisory, ...]]] = {}
         self.advisories: dict[str, Advisory] = {}
@@ -284,12 +310,19 @@ class Fleet:
 
     # ---- the feed (§6, §7) -------------------------------------------------------------
 
-    def release(self, package: Package, version: Version) -> None:
+    def release(self, package: Package, version: Version,
+                requires: tuple[Requirement, ...] = ()) -> None:
         if (package, version.key) in self._released:
             raise ApiError(409, "already_released",
                            f"{label(package)} {version.text} is already released")
         self._released[package, version.key] = version
         insort(self.releases.setdefault(package, []), version)  # keys differ: text unused
+        if requires:
+            self._requires[package, version.key] = requires
+
+    def requirements(self, package: Package, key: tuple) -> tuple[Requirement, ...]:
+        """What the release that is the version with `key` requires."""
+        return self._requires.get((package, key), ())
 
     def released(self, package: Package, key: tuple) -> Version | None:
         """The release that is the version with `key`, or None."""
@@ -402,6 +435,7 @@ class Fleet:
                 self._close(deployment, advisory_id)
         deployment.packages = dict(packages)
         deployment.last_scan_day = day
+        self._follow_requirements(deployment)
         for package, version in changed:
             if package not in before:
                 self.deployments_by_package.setdefault(package, set()).add(deployment_id)
@@ -413,6 +447,76 @@ class Fleet:
                 if advisory.advisory_id not in deployment.exposures:
                     self._open(deployment, advisory, day)
         return deployment
+
+    # ---- requirements (stage 3) ----------------------------------------------------------
+
+    def _follow_requirements(self, deployment: Deployment) -> None:
+        """Recompute `dependents` and `via` for what the deployment now runs.
+
+        A package is top-level when no other running package requires it, whether or not the
+        requirement holds; `via` names the top-level packages that reach a package along
+        requirements between running packages."""
+        running = deployment.packages
+        requires: dict[Package, list[Package]] = {}
+        dependents: dict[Package, list[tuple[Package, Requirement]]] = {}
+        for package, version in running.items():
+            for requirement in self._requires.get((package, version.key), ()):
+                if requirement.package in running:
+                    requires.setdefault(package, []).append(requirement.package)
+                    dependents.setdefault(requirement.package, []).append(
+                        (package, requirement))
+        deployment.dependents = dependents
+        if not dependents:  # every package is top-level and reaches only itself
+            deployment.via = {package: [package[1]] for package in running}
+            return
+        # Bit i of a mask stands for the i-th top-level package by name. Masks are passed
+        # along the requirements until none grows, which also settles cycles.
+        tops = sorted((package for package in running if package not in dependents),
+                      key=lambda package: package[1])
+        masks = dict.fromkeys(running, 0)
+        for bit, top in enumerate(tops):
+            masks[top] = 1 << bit
+        waiting = list(tops)
+        while waiting:
+            package = waiting.pop()
+            for required in requires.get(package, ()):
+                grown = masks[required] | masks[package]
+                if grown != masks[required]:
+                    masks[required] = grown
+                    waiting.append(required)
+        names: dict[int, list[str]] = {}
+        for mask in masks.values():
+            if mask not in names:
+                # A name is listed once: the same name in two ecosystems never meets here,
+                # since requirements stay inside one ecosystem.
+                names[mask] = sorted({top[1] for bit, top in enumerate(tops)
+                                      if mask >> bit & 1})
+        deployment.via = {package: names[mask] for package, mask in masks.items()}
+
+    def upgrade_set_allowed(self, deployment: Deployment, upgrades: dict[Package, Version],
+                            day: int) -> bool:
+        """Rule 3 for `upgrades`, all of one deployment's upgrades in the plan of `day`: its
+        window, no freeze, each package run and moved to a strictly newer release that is not
+        yanked, and afterwards every requirement of an upgraded package and every
+        requirement on one holds."""
+        if not deployment.in_window(day) or deployment.is_frozen(day):
+            return False
+        running = deployment.packages
+        for package, version in upgrades.items():
+            current = running.get(package)
+            release = (package, version.key)
+            if (current is None or version.key <= current.key
+                    or release not in self._released or release in self._yanked):
+                return False
+            for requirement in self._requires.get(release, ()):
+                target = upgrades.get(requirement.package) or running.get(requirement.package)
+                if target is None or not requirement.holds(target.key):
+                    return False
+            # What else requires it; an upgraded one is judged by its new release above.
+            for dependent, requirement in deployment.dependents.get(package, ()):
+                if dependent not in upgrades and not requirement.holds(version.key):
+                    return False
+        return True
 
     def change(self, deployment_id: str, criticality: int | None,
                windows: list[int] | None) -> Deployment:
@@ -484,6 +588,7 @@ class Fleet:
             "ecosystem": advisory.package[0],
             "package": advisory.package[1],
             "version": deployment.packages[advisory.package].text,
+            "via": list(deployment.via[advisory.package]),
             "opened_day": exposure.opened_day,
             "fix_by": exposure.fix_by,
             "exploited": advisory.exploited_day is not None,

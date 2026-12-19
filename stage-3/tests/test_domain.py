@@ -162,7 +162,8 @@ def test_S1_R21_a_release_is_published_once():
     service = Service()
     body = {"package": "libz", "version": "1.2.0", "day": 3}
     status, answer = service.call(FEED, "POST", "/releases", body)
-    assert (status, answer) == (201, {"release": {"ecosystem": "plain", **body}})
+    assert (status, answer) == (201, {"release": {"ecosystem": "plain", **body,
+                                                  "requires": []}})
     assert service.refused(FEED, "POST", "/releases", body) == (409, "already_released")
 
 
@@ -356,7 +357,7 @@ def test_S1_R28_a_record_has_the_fields_of_the_spec():
     service = with_libz(Service())
     assert service.exposures() == [{
         "deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain", "package": "libz",
-        "version": "1.0.0",
+        "version": "1.0.0", "via": ["libz"],
         "opened_day": 0, "fix_by": 30, "exploited": False, "overdue": False}]
 
 

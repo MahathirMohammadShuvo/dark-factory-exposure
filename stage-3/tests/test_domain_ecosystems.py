@@ -78,7 +78,7 @@ def test_S2_R2_any_other_ecosystem_is_refused_everywhere(ecosystem):
 def test_S2_R3_every_record_that_names_a_package_carries_its_ecosystem():
     service = Service()
     assert release(service, "heron", "2.0") == {
-        "ecosystem": "heron", "package": "libz", "version": "2.0", "day": 0}
+        "ecosystem": "heron", "package": "libz", "version": "2.0", "day": 0, "requires": []}
     assert advise(service, "heron")["ecosystem"] == "heron"
     record = scan(service, "d1", ("heron", "libz", "2.0"))
     assert record["packages"] == [{"ecosystem": "heron", "package": "libz", "version": "2.0"}]
