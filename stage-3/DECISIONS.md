@@ -260,3 +260,11 @@ search on the largest graph below the trigger.
 **Why.** Rule 4 is a correctness rule ("only when no set … would close an open exposure"), and
 §2's 1 s limit is one too; when they collide, answering late breaks the whole quarter, while
 the cap can only matter on graphs far denser than any the spec describes.
+
+## D33 A plan always answers in time (refines D32, Reviewer finding 1 on S3-W4)
+The planner's wall-clock limit covers the whole plan computation, fill included: about 0.45 s
+after the plan starts it stops adding and answers with what it has. On fleets far denser than
+the spec's own examples this can leave closable exposures under rule 4; it can never answer late.
+**Why.** §2 "Per-request timeout 1 s", and one late answer breaks a whole quarter; rule 4 can
+only be missed past the deadline, which D32 already allows for tangles beyond the full-search
+size.
