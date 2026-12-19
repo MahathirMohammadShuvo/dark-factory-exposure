@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote
 
+from . import dashboard
 from .core import ApiError, Caller
 from .journal import Journal, decode, encode, export_document, read_document
 
@@ -59,6 +60,8 @@ class Reply:
     status: int
     body: bytes = b""
     position: int = 0
+    content_type: str = "application/json"
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 class Recorded(Mapping):
@@ -159,6 +162,9 @@ class App:
         try:
             if method == "GET" and path == "/health":
                 return Reply(200, b'{"status":"ok"}')
+            if method == "GET" and path == "/dashboard":      # needs no token
+                return Reply(200, dashboard.PAGE, content_type=dashboard.CONTENT_TYPE,
+                             headers=dashboard.HEADERS)
             if method == "POST" and path == "/_test/reset":
                 return self._reset(raw)
             if method == "POST" and path == "/_test/import":
@@ -401,8 +407,9 @@ class Handler(BaseHTTPRequestHandler):
             body = gzip.compress(body, compresslevel=1)
             head.append("Content-Encoding: gzip")
         if reply.status != 204:
-            head.append("Content-Type: application/json")
+            head.append(f"Content-Type: {reply.content_type}")
             head.append(f"Content-Length: {len(body)}")
+        head.extend(f"{name}: {value}" for name, value in reply.headers)
         if self.close_connection:
             head.append("Connection: close")
         data = ("\r\n".join(head) + "\r\n\r\n").encode("latin-1")
