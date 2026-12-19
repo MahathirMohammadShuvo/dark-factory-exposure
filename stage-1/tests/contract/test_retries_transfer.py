@@ -210,8 +210,8 @@ def test_tampered_import_changes_nothing(svc):
     before = observe(svc)
     doc = ok(svc.http.get("/_test/export", timeout=10))
     text = json.dumps(doc)
-    assert '"2.0.0"' in text
-    tampered = json.loads(text.replace('"2.0.0"', '"2.0.9"'))
+    assert "2.0.0" in text
+    tampered = json.loads(text.replace("2.0.0", "2.0.9"))
     err(svc.http.post("/_test/import", json=tampered, timeout=10), 422, "validation_failed")
     err(svc.http.post("/_test/import", content=b"{not json", timeout=10,
                       headers={"Content-Type": "application/json"}), 422, "validation_failed")
