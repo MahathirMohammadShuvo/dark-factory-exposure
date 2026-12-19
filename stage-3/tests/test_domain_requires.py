@@ -322,3 +322,20 @@ def test_S3_R4_the_validator_agrees_with_rule_3_checked_in_full():
             want = newer and _rule_three(service.fleet, deployment, upgrades)
             got = service.fleet.upgrade_set_allowed(deployment, upgrades, 0)
             assert got == want, (seed, upgrades)
+
+
+@pytest.mark.parametrize("row", [
+    {"package": ["libz"], "version": "1.0.0"},
+    {"package": "libz", "version": {"v": 1}},
+    {"package": "libz", "version": 1.0},
+    {"ecosystem": ["wren"], "package": "libz", "version": "1.0.0"},
+    {"ecosystem": None, "package": "libz", "version": "1.0.0"},
+    {"ecosystem": "pip", "package": "libz", "version": "1.0.0"},
+    {"package": "Libz", "version": "1.0.0"},
+    {"package": "libz", "version": "1.0" * 100},
+])
+def test_S3_R1_a_bad_scan_row_is_refused_each_time_it_is_sent(row):
+    service = one_deployment()
+    for _ in range(2):  # a refused entry is not remembered as readable
+        assert service.refused(SCANNER, "POST", "/deployments/d1/scans", {
+            "day": 0, "packages": [row]}) == (422, "validation_failed")
