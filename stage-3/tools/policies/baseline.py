@@ -35,7 +35,14 @@ def plan(fleet, day, slots):
         paid.update((n, i) for n, i in bundle.items() if n[0] != "plain")
         chosen[d].update(bundle)
 
+    found_closers, found_sets = {}, {}     # both only save time
+
     def closers(d, advisory_id):
+        if (d, advisory_id) not in found_closers:
+            found_closers[d, advisory_id] = look_up(d, advisory_id)
+        return found_closers[d, advisory_id]
+
+    def look_up(d, advisory_id):
         advisory = fleet.advisories[advisory_id]
         package = catalog[advisory.package]
         bit = package.bit[advisory_id]
@@ -68,7 +75,12 @@ def plan(fleet, day, slots):
             for index in indexes:
                 if sites[d].free(name, index):   # alone it was refused, and nothing to mend
                     continue
-                bundle = sites[d].solve({name: index}, chosen[d], 30, lambda *_: 1)
+                # which sets exist depends only on what this deployment already has
+                asked = (d, name, index, len(chosen[d]))
+                if asked not in found_sets:
+                    found_sets[asked] = sites[d].solve({name: index}, chosen[d], 30,
+                                                       lambda *_: 1)
+                bundle = found_sets[asked]
                 if bundle and cost(bundle) <= slots - used and \
                         (best is None or len(bundle) < len(best)):
                     best = bundle
