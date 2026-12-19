@@ -16,7 +16,7 @@ import os
 import threading
 
 FORMAT = "exposure-journal"
-VERSION = 1
+VERSION = 2                    # stages 1 and 2 wrote version 1: the same lines, no floor
 # The longest a response waits for the disk. A written line already survives a kill of the
 # container (the operating system holds it); the fsync guards against losing the machine,
 # and a disk that stalls for hundreds of milliseconds must not take a request past its 1 s.
@@ -34,6 +34,11 @@ def decode(line: str) -> tuple[dict, list[str]]:
     return json.loads(header), texts
 
 
+def _new_seal(version: int):
+    """The digest a document of `version` starts from, so that the version is sealed too."""
+    return hashlib.sha256() if version == 1 else hashlib.sha256(b"version %d\n" % version)
+
+
 def _add(seal, lines: list[str]) -> None:
     """Extend the running digest of a journal by `lines`."""
     for line in lines:
@@ -47,23 +52,25 @@ def export_document(quoted: list[str], digest: str) -> str:
         FORMAT, VERSION, ",".join(quoted), digest)
 
 
-def read_document(document: dict) -> list[str]:
-    """The journal lines of an export document. ValueError if the service did not make it."""
+def read_document(document: dict) -> tuple[list[str], int]:
+    """The journal lines of an export document, and its version. ValueError if neither this
+    service nor an earlier stage's made it."""
     if set(document) != {"format", "version", "entries", "digest"}:
         raise ValueError("not an export document")
-    if document["format"] != FORMAT or type(document["version"]) is not int \
-            or document["version"] != VERSION:
+    version = document["version"]
+    if document["format"] != FORMAT or type(version) is not int \
+            or not 1 <= version <= VERSION:
         raise ValueError("unknown export format")
     lines = document["entries"]
     if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
         raise ValueError("bad entries")
     if any("\n" in line for line in lines):
         raise ValueError("an entry is one line")
-    seal = hashlib.sha256()
+    seal = _new_seal(version)
     _add(seal, lines)                             # non-ASCII is a ValueError too
     if document["digest"] != seal.hexdigest():
         raise ValueError("digest mismatch")
-    return lines
+    return lines, version
 
 
 class Journal:
@@ -98,7 +105,7 @@ class Journal:
         # an export has 1 s (§2), a restart and an import have far longer.
         self._lines = list(lines)
         self._quoted = [json.dumps(line) for line in lines]
-        self._seal = hashlib.sha256()
+        self._seal = _new_seal(VERSION)
         _add(self._seal, lines)
 
     def snapshot(self) -> tuple[list[str], str]:
