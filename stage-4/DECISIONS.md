@@ -268,3 +268,64 @@ the spec's own examples this can leave closable exposures under rule 4; it can n
 **Why.** §2 "Per-request timeout 1 s", and one late answer breaks a whole quarter; rule 4 can
 only be missed past the deadline, which D32 already allows for tangles beyond the full-search
 size.
+
+---
+
+# Stage 4 — decisions (D1–D33 above carry over)
+
+## D34 Moments and knowledge
+Every accepted request gets a sequence number in acceptance (journal) order. A moment is
+`(day, seq)`. Its **record day** is the highest accepted `day` once it is accepted, i.e.
+`max(previous highest day, its day)`; the requests known at the end of day `k` are exactly those
+with record day ≤ `k` (a prefix of the journal). Only scans can have `day` below the record day;
+amendments, withdrawals, acceptances and changes keep §3's rule, so their record day is their day.
+A flag's `since` is valid-time information recorded on the flag's `day`.
+
+## D35 Late scans
+A scan is accepted when `day ≥ highest − 14` and `day ≥` the import floor (D29/S4-R13);
+otherwise `409 stale_time`. A late scan never raises the highest day. Its effect runs from
+its moment to the next scan of that deployment by moment order. `last_scan_day` = highest scan
+`day` (as known at the reading). All exposures of that deployment are recomputed from the scan's
+moment on; `opened_day` can move earlier, `fix_by` follows it.
+
+## D36 Advisory state over time
+Amendments (ranges and/or severity) and withdrawal apply from their moment. A withdrawn
+advisory covers nothing from that moment and its record keeps showing its last ranges/severity
+with `withdrawn_day`. Amend / withdraw / flag of a withdrawn advisory: `409 withdrawn` (state
+step); of an unknown advisory: 404 (path). An amendment body is `day` plus at least one of
+`ranges` (1–10 valid ranges of the advisory's ecosystem, D17) and `severity` (0–100); any other
+field — `likelihood` included — is 422. `amended_day` is the day of the last amendment.
+
+## D37 `since`
+`since` is an integer 0 ≤ since ≤ day (else 422, body step); `since < published_day` is
+`409 before_publication` (state step, after `already_exploited`/`withdrawn`). Under `as_of` /
+`known`, an exposure is `exploited` when the flag is known at the reading (record day ≤ known,
+or always without `known`) and `exploited_day ≤` the day read.
+
+## D38 `fix_by` and weight on the day read
+`fix_by = opened_day + band(severity of the advisory on the day read, as known at the reading)`.
+`overdue` = day read > fix_by and not accepted that day. Weight per §11 with that `fix_by`, 0
+when accepted that day. The current view reads day = highest accepted day.
+
+## D39 `known`
+Digits only, given once, `as_of ≤ known ≤ highest`, and `known ≥` the import floor; `known`
+without `as_of`, or any other value, is 422, checked after `as_of`. `GET /deployments/{id}`
+does not take `known` (422, D12).
+
+## D40 Acceptances
+Body exactly `deployment_id`, `advisory_id`, `until`, `day`; ids match §3 and `until ≥ day`
+(else 422). Unknown deployment, or another team's to a team: 404 at the state step (D18).
+Unknown advisory, or no exposure of that deployment to it that holds now: `409 not_exposed`.
+Answer `{"acceptance": {deployment_id, advisory_id, from: day, until}}`, 201. An acceptance
+belongs to the (deployment, advisory) pair, so it also covers a later exposure of the same pair
+on days inside `[from, until]`.
+
+## D41 Acceptance interface (S4-W2 → S4-W1, S4-W4)
+`exposure/acceptances.py` (Builder A) exports a store with `add(deployment_id, advisory_id,
+from_day, until)` and `accepted_until(deployment_id, advisory_id, day) -> int | None` (highest
+`until` among acceptances with `from ≤ day ≤ until`). Acceptances are never late, so `known`
+filtering is `from ≤ known`. Builder B's records and weights and Optimizer's rule 4 call it.
+
+## D42 Failed upgrades
+The service does nothing special: a deployment runs what its scans say. The planner may plan
+the same upgrade again on a later day.
