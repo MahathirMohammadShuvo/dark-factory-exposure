@@ -2,7 +2,7 @@
 planner, with no HTTP. Same loss arithmetic as a real run, many times faster, so planner rules
 can be compared over many seeds. It does not audit a service: `measure.py` does that.
 
-    python lab.py --planner current --seeds 1-5 --profiles default,scarce
+    python lab.py --planner current --seeds 1-5 --profiles default,scarce --jobs 2
 
 A planner is `baseline` (spec §14), `current` (the service's `exposure.planner`) or the name of
 a module in `tools/policies/`, with optional `@name=value,...` parameters; each provides
@@ -111,7 +111,7 @@ def main():
     parser.add_argument("--planner", action="append", required=True)
     parser.add_argument("--seeds", default="1-5")
     parser.add_argument("--profiles", default="default,largest,scarce,ample,small")
-    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--brief", action="store_true", help="only the summary lines")
     args = parser.parse_args()
     seeds, profiles = numbers(args.seeds), args.profiles.split(",")
