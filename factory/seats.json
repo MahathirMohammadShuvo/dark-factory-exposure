@@ -1,0 +1,45 @@
+{
+  "harness": "Claude Code",
+  "seats": [
+    {
+      "name": "Lead",
+      "handle": "lead",
+      "role": "lead",
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "description": "Plans each stage, assigns work items, merges reviewed work and reports the outcome"
+    },
+    {
+      "name": "Builder A",
+      "handle": "builder-a",
+      "role": "builder",
+      "model": "claude-sonnet-5-5",
+      "effort": "high",
+      "description": "Implements assigned work items with tests on its own branch and hands them to review"
+    },
+    {
+      "name": "Builder B",
+      "handle": "builder-b",
+      "role": "builder",
+      "model": "claude-sonnet-5-5",
+      "effort": "high",
+      "description": "Implements assigned work items with tests on its own branch and hands them to review"
+    },
+    {
+      "name": "Reviewer",
+      "handle": "reviewer",
+      "role": "reviewer",
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "description": "Verifies every work item and stage independently and gives PASS or numbered findings"
+    },
+    {
+      "name": "Optimizer",
+      "handle": "optimizer",
+      "role": "optimizer",
+      "model": "claude-sonnet-5-5",
+      "effort": "high",
+      "description": "Measures the objectives the requirements define and improves them without breaking rules"
+    }
+  ]
+}
